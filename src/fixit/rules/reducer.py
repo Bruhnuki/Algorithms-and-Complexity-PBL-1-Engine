@@ -558,6 +558,7 @@ def _h_run_script(s, ev, content, p):
     opt = _option(t, w["selected"]) if w["selected"] else None
     runs = run_ticket(t, opt, content)
     w["last_run"] = {"all_pass": all(r["pass"] for r in runs), "errors": any(r["error"] for r in runs)}
+    w["dod"]["tests"] = w["dod"]["matches_doc"] = w["last_run"]["all_pass"]   # these two boxes follow the real test result; only the security box is the player's call
     if w["from_delegate"]:
         w["reviewed"] = True
     if s.get("x") and _x_free_run(s, ev, content, w):
@@ -576,6 +577,8 @@ def _h_toggle_dod(s, ev, content, p):
     c, w = _code_work(s)
     if p["box"] not in DOD:
         _illegal("unknown checklist box")
+    if p["box"] != "no_security" and w["last_run"]:
+        return   # once the tests have run, these two boxes show the real result and cannot be changed by hand
     w["dod"][p["box"]] = not w["dod"][p["box"]]
     _emit(s, ev, "dod_toggled", card_id=c["id"], box=p["box"], value=w["dod"][p["box"]])
 
@@ -1643,7 +1646,7 @@ def _g_init(s: dict, content: Content) -> None:
     s["x"]["chat_since"], s["x"]["standups_seen"] = 0, 0
     s["x"]["rel"] = {"|".join(pr): 10 for pr in PAIRS}   # tension between each pair of teammates, 0-100
     s["x"]["rel_why"] = {}                                 # what last raised each pair's tension (shown to the player, and what the argument is really about)
-    s["x"]["conflict"], s["x"]["conflicts"] = None, {"started": 0, "resolved": 0, "ignored": 0, "sided": 0}
+    s["x"]["conflict"], s["x"]["conflicts"] = None, {"started": 0, "resolved": 0, "ignored": 0}
     s["x"]["idle"], s["x"]["load"] = {"dev1": 0, "dev2": 0}, {"dev1": 0, "dev2": 0}   # items you finished alone since they last got work / tasks given since the last Daily Scrum
 
 
@@ -1672,6 +1675,8 @@ PERSONA = {"dev1": {"load": 3, "idle": 3, "idle_at": 3, "pride": 1, "praise": 0.
 
 def _g_mood(s: dict, ev: list, dev: str, d_morale: int, d_sanity: int, why: str, raw: bool = False) -> None:
     """Change a teammate's morale and sanity. Unless `raw`, their personality scales it: praise lands harder on some, criticism on others."""
+    if s["x"].get("tutorial"):
+        d_morale, d_sanity = max(0, d_morale), max(0, d_sanity)   # the first practice Sprint is for learning: nothing there costs morale or sanity
     if not raw:
         p = PERSONA[dev]
         d_morale = round(d_morale * (p["praise"] if d_morale > 0 else p["harsh"]))
@@ -1848,16 +1853,15 @@ def _g_conflict_end(s: dict, ev: list, how: str) -> None:
     s["x"]["conflict"] = None
     pr = next(q for q in PAIRS if set(q) == {c["a"], c["b"]})
     k = "|".join(pr)
-    s["x"]["rel"][k] = min(s["x"]["rel"][k], 30 if how == "sided" else 12)   # settled for real: the air is clear (backing one side leaves resentment)
+    s["x"]["rel"][k] = min(s["x"]["rel"][k], 12)   # settled for real: the air is clear
     s["x"]["conflict_cool"] = 8                                            # and nobody starts again straight away
-    s["x"]["conflicts"]["sided" if how == "sided" else "resolved"] += 1
+    s["x"]["conflicts"]["resolved"] += 1
     _emit(s, ev, "conflict_resolved", a=c["a"], b=c["b"], topic=c["topic"], how=how)
 
 
 MEDIATE = {   # the Scrum Master's options: (label, what it does, minimum morale both need for it to work)
     "listen": ("Hear both sides", "Ask each of them to explain, without interrupting. Works when neither is too upset.", 15),
     "goal": ("Back to the Sprint Goal", "Remind them what they share and agree one working rule. Needs a little goodwill.", 10),
-    "side_a": ("Back one of them", "Say who is right. Settles it fast, but the other feels betrayed.", 0),
     "dismiss": ("Tell them to stop", "They go quiet for a while, but nothing is settled and they resent being shut down.", 0)}
 
 
@@ -1870,7 +1874,7 @@ def _g_conflict_public(s: dict) -> dict | None:
     m = s["x"]["mood"]
     low = min(m[c["a"]]["morale"], m[c["b"]]["morale"])
     why = s["x"].get("rel_why", {}).get("|".join(pr))
-    return {"a": c["a"], "b": c["b"], "topic": c["topic"], "label": topic[1], "about": topic[2], "cause": CAUSES.get(why, ""), "round": c["round"], "hushed": c.get("hush", 0) > 0, "hearing": bool(c.get("hearing")), "tension": s["x"]["rel"]["|".join(pr)], "blocking": c["round"] >= ESCALATE,
+    return {"a": c["a"], "b": c["b"], "topic": c["topic"], "label": topic[1], "about": topic[2], "cause": CAUSES.get(why, ""), "round": c["round"], "hushed": c.get("hush", 0) > 0, "hearing": bool(c.get("hearing")), "hearing_left": int(c.get("hearing") or 0), "tension": s["x"]["rel"]["|".join(pr)], "blocking": c["round"] >= ESCALATE,
             "choices": [{"id": k, "label": v[0], "hint": v[1], "ready": low >= v[2]} for k, v in MEDIATE.items()]}
 
 
@@ -1899,14 +1903,6 @@ def _h_mediate(s, ev, content, p):
         for d in pr:
             _g_mood(s, ev, d, 2, 1, "mediated", raw=True)
         return _g_conflict_end(s, ev, choice)
-    if choice == "side_a":
-        fav = p.get("side") if p.get("side") in pr else c["a"]
-        other = c["b"] if fav == c["a"] else c["a"]
-        _g_mood(s, ev, fav, 4, 0, "sided", raw=True)
-        _g_mood(s, ev, other, -8, -2, "sided", raw=True)
-        pair_key = "|".join(pr)
-        x["rel"][pair_key] = max(25, x["rel"][pair_key] - 10)   # settled on the surface, resented underneath
-        return _g_conflict_end(s, ev, "sided")
     for d in pr:   # dismiss: they stop, for now, and resent it
         _g_mood(s, ev, d, -3, 0, "dismissed", raw=True)
     _g_rel(s, pr, 5)

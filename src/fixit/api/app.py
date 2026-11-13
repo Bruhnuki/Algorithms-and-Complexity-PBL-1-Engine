@@ -477,12 +477,8 @@ def create_app(db_path: str, content=None, gateway: Gateway | None = None, setti
                 elif t == "conflict_break":
                     put(e["dev"], drama.BREAK[e["dev"]], "heated", "fallback")
                 elif t == "conflict_resolved":
-                    if e["how"] == "sided":
-                        put(e["b"], drama.SIDED_LOSER, "heated", "fallback")
-                        put(e["a"], drama.RESOLVED["sided"][e["a"]], "banter", "fallback")
-                    else:
-                        put(e["a"], drama.RESOLVED[e["how"]][e["a"]], "banter", "fallback")
-                        put(e["b"], drama.RESOLVED[e["how"]][e["b"]], "banter", "fallback")
+                    put(e["a"], drama.RESOLVED[e["how"]][e["a"]], "banter", "fallback")
+                    put(e["b"], drama.RESOLVED[e["how"]][e["b"]], "banter", "fallback")
                 elif t == "conflict_unmoved":
                     low = min((e["a"], e["b"]), key=lambda x: mood[x]["morale"])
                     put(low, drama.UNMOVED[low], "heated", "fallback")
@@ -761,9 +757,6 @@ def create_app(db_path: str, content=None, gateway: Gateway | None = None, setti
                 rep = chat.reply(dev, text, tolerance=s["x"]["tolerance"][dev], history=history, facts=facts, recent_player=[l.text for l in mine[1:]],
                                  item=title, forbidden=forbidden, seed=run.seed)
                 try:
-                    if hearing_q:   # your answer to their two sides is judged once, before they reply
-                        execute(d, run, {"type": "hearing_reply", "payload": {"quality": hearing_q}}, None)
-                        hearing_q = None
                     delta = chat.allowed_gain((run_id, dev), rep["delta"])
                     morale = chat.allowed_morale((run_id, dev), rep["morale"])
                     cf = s["x"].get("conflict")
@@ -781,6 +774,12 @@ def create_app(db_path: str, content=None, gateway: Gateway | None = None, setti
                 d.add(M.TranscriptLine(run_id=run_id, seq=get_cached(d, run)["seq"], speaker=dev, text=rep["text"], source=rep["source"],
                                        latency_ms=rep["latency_ms"], tone="talk" if channel == "mates" else rep["tone"], model=rep.get("model")))   # replies stay in the channel you spoke in
                 d.commit()
+        if hearing_q:   # your answer to their two sides is judged once their replies are in, so "settled" never appears before they have answered
+            with DbSession(engine) as d:
+                try:
+                    execute(d, d.get(M.Run, run_id), {"type": "hearing_reply", "payload": {"quality": hearing_q}}, None)
+                except GameError:
+                    pass
 
     @app.post("/api/v1/runs/{run_id}/chat", status_code=202)
     def post_chat(run_id: int, body: ChatIn, user=Depends(current), db: DbSession = Depends(db_dep)):

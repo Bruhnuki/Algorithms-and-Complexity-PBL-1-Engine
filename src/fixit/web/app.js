@@ -321,22 +321,53 @@ async function startTutorial(after = {}, replay = false) {
   await poll();
 }
 
+// Teammates' messages are not dumped on the screen together: they are queued and shown one at a time, with a pause that depends on the length,
+// so a conversation reads as it would in real time. Your own lines show at once.
+function revealDelay(l) { return Math.min(2200, (l.tone === "heated" ? 650 : 900) + String(l.text || "").length * 22); }
+function revealLine(l) {
+  run.lines.push(l);
+  if (run.chatBusy && l.speaker !== "you" && --run.chatBusy.left <= 0) run.chatBusy = null;   // every addressed teammate has answered
+}
+function drainQueue(mine) {
+  if (mine.draining) return;
+  mine.draining = true;
+  const step = () => {
+    if (run !== mine || !mine.queue.length) { mine.draining = false; if (run === mine) render(); return; }
+    revealLine(mine.queue.shift());
+    render();
+    setTimeout(step, mine.queue.length ? revealDelay(mine.queue[0]) : 0);
+  };
+  setTimeout(step, revealDelay(mine.queue[0]));
+}
+function flushQueue() { if (run && run.queue) while (run.queue.length) revealLine(run.queue.shift()); }
+
 async function poll() {
-  if (!run || run.busy) return;
+  if (!run || run.busy || run.polling) return;   // one request at a time: on a slow connection a second poll would bring the same lines twice
+  const mine = run;
+  mine.polling = true;
   try {
-    const r = await api(`/api/v1/runs/${run.id}/state?since=${run.lastSeq}&since_line=${run.lastLine}`);
+    const r = await api(`/api/v1/runs/${mine.id}/state?since=${mine.lastSeq}&since_line=${mine.lastLine}`);
+    if (run !== mine) return;   // the player moved on to another run while this answer was on its way
     run.lastSeq = r.seq; run.state = r.state;
-    if (run.chatSprint != null && r.state.sprint !== run.chatSprint) { run.lines = []; run.chatSprint = r.state.sprint; }   // a new Sprint starts with an empty chat, and its first lines still arrive
+    if (run.chatSprint != null && r.state.sprint !== run.chatSprint) { run.lines = []; run.queue = []; run.chatSprint = r.state.sprint; }   // a new Sprint starts with an empty chat, and its first lines still arrive
+    run.queue = run.queue || [];
     for (const l of r.lines) {
-      run.lines.push(l); run.lastLine = l.id;
-      if (run.chatBusy && l.speaker !== "you" && --run.chatBusy.left <= 0) run.chatBusy = null;   // every addressed teammate has answered
+      if (l.id <= run.lastLine) continue;   // already seen: never show a line twice
+      run.lastLine = l.id;
+      if (l.speaker === "you") revealLine(l); else run.queue.push(l);
     }
+    if (run.queue.length) drainQueue(run);
     if (run.chatBusy && Date.now() >= run.chatBusy.until) run.chatBusy = null;
     collect(r.events);
-    if (r.state.status === "ended") { finishRun(); return; }
+    if (r.state.status === "ended") { flushQueue(); finishRun(); return; }
     if (Date.now() - (run.projAt || 0) > ((me && me.debug) ? 4000 : 10000)) { run.projAt = Date.now(); api("/api/v1/me/projects").then((pr) => { run.projects = pr.projects; }).catch(() => {}); }
     render();
-  } catch (e) { if (e.status === 401) authScreen(); else console.error("poll/render failed:", e); }
+    if (run.offline) { run.offline = false; toast("good", "Back online."); }
+  } catch (e) {
+    if (e.status === 401) authScreen();
+    else if (!e.status) { if (run && !run.offline) { run.offline = true; toast("warn", "Lost the connection to the game. Retrying..."); } }   // a server restart is not an error to spam the console with
+    else console.error("poll/render failed:", e);
+  } finally { mine.polling = false; }
 }
 
 async function tick() {
@@ -764,15 +795,35 @@ function codeDesk(s) {
     w.assistant ? h("p", { class: "muted" }, "The AI Assistant suggests the highlighted option. It can be wrong.") : null,
     h("div", { class: "row" }, h("button", { "data-guide": "test", title: testWhy(s, w) || "Run the description's examples on your fix" + needs(s, "test"), disabled: !hasCard(s, "test") || !!testWhy(s, w), onclick: runScript }, ic("play"), " Test my fix" + (s.x && !s.x.calm ? ` (${s.x.move_costs.test} min)` : "")),
       perks ? h("button", { disabled: !hasCard(s, "assist"), title: needs(s, "assist"), onclick: () => cmd("use_assistant") }, "Ask the AI") : null),
-    lastRun ? h("div", {}, lastRun.map((r) => h("div", { class: "run " + (r.pass ? "pass" : "fail") }, ic(r.pass ? "check" : "cross"), " ", r.text))) : null,
+    lastRun ? h("div", {}, lastRun.map((r, i) => seqIn(h("div", { class: "run " + (r.pass ? "pass" : "fail") }, ic(r.pass ? "check" : "cross"), " ", r.text), i, lastRun))) : null,
     w.scan ? h("div", { class: "run " + (w.scan === "hole" ? "fail" : "pass") }, ic(w.scan === "hole" ? "alert" : "search"), w.scan === "hole" ? " Security Scan: this fix leaves a security hole." : " Security Scan: no security problem found.") : null,
     w.challenge ? null : h("h3", {}, term("dod")),
-    w.challenge ? null : h("div", { "data-guide": "dod" }, ["tests", "matches_doc", "no_security"].map((b) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: w.dod[b], onchange: () => cmd("toggle_dod", { box: b }) }), h("span", {}, box[b])))),
+    w.challenge ? null : h("div", { "data-guide": "dod" }, ["tests", "matches_doc", "no_security"].map((b) => {
+      if (b === "no_security") return h("label", { class: "check manual" }, h("input", { type: "checkbox", checked: w.dod[b], onchange: () => cmd("toggle_dod", { box: b }) }), h("span", {}, box[b]));
+      // these two follow the test run: waiting, ticked (it passed) or crossed out (it failed)
+      const st = !w.last_run ? "idle" : w.last_run.all_pass ? "ok" : "bad";
+      const lab = h("label", { class: "check auto " + st, title: st === "idle" ? "Ticks itself after you press Test my fix" : st === "ok" ? "The test passed" : "The test failed, so this is not true yet" },
+        h("input", { type: "checkbox", checked: st === "ok", disabled: true, "aria-label": box[b] + (st === "bad" ? " (failed)" : "") }), st === "bad" ? ic("cross") : null, h("span", {}, box[b]));
+      return st !== "idle" && lastRun ? seqIn(lab, lastRun.length + (b === "matches_doc" ? 1 : 0), lastRun, lastRun.length + 2) : lab;   // the boxes settle after the runs have all shown
+    })),
     s.x && !w.challenge ? pushDeal(s, w) : null,
     w.challenge ? null : h("div", { class: "row" }, h("span", { class: "tipwrap" }, h("button", { class: "primary has-tip", "data-guide": "push", title: "Put your fix into the live app", onclick: () => cmd("push"),
       disabled: !w.selected || (s.x && s.x.boss_live && s.x.boss === "friday_deploy" && !Object.values(w.dod).every(Boolean)) }, ic("rocket"), " ", h("span", { class: "term-text" }, TERMS.ship[0])), help("ship", TERMS.ship[0], true)), w.challenge ? null : h("button", { onclick: () => confirmPutDown(s) }, "Put it down")));
 }
 
+
+// Test runs appear one after another (Run 1, then Run 2, then Run 3). The screen is rebuilt often, so each row's delay is measured from
+// when this set of results first appeared: a rebuild in the middle carries on where the animation was instead of starting over.
+const SEQ_STEP = 0.55;
+function seqIn(el, i, list, total = list.length) {
+  const key = JSON.stringify(list);
+  if (run.seqKey !== key) { run.seqKey = key; run.seqAt = performance.now(); }
+  const elapsed = (performance.now() - run.seqAt) / 1000;
+  if (REDUCED || elapsed > total * SEQ_STEP + 0.6) return el;
+  el.classList.add("seq");
+  el.style.animationDelay = (i * SEQ_STEP - elapsed).toFixed(2) + "s";
+  return el;
+}
 
 // ---- Learning mode: the five Scrum events as real screens, and the scene dialog that teaches each one
 const WHEN_LABEL = { planning: "Sprint Planning", daily_1: "Daily Scrum", daily_2: "Daily Scrum", review: "Sprint Review", retro: "Retrospective" };
@@ -1020,10 +1071,10 @@ const TUT = [
   { id: "fixTest", at: () => "[data-guide=test]", act: () => "[data-guide=test]", done: (s) => !!(s.work && s.work.last_run && s.work.last_run.all_pass),
     say: ["Let's test it. A test runs the examples from the description and checks the answers.", "Press “Test my fix”."],
     todo: () => "Press “Test my fix”." },
-  { id: "done", at: () => "[data-guide=dod]", act: () => "[data-guide=dod] label", spot: () => "[data-guide=dod]", done: (s) => !!(s.work && Object.values(s.work.dod).every(Boolean)),
+  { id: "done", at: () => "[data-guide=dod]", act: () => "[data-guide=dod] label.manual", spot: () => "[data-guide=dod]", done: (s) => !!(s.work && Object.values(s.work.dod).every(Boolean)),
     say: ["Passing the test is great, but is it really finished? Scrum uses a Definition of Done for that: a shared checklist of what “finished” means.",
-      "It keeps quality up and keeps us honest, so we only tick what's true.", "The test passed, so go ahead and tick all three boxes."],
-    todo: () => "Tick all three boxes." },
+      "It keeps quality up and keeps us honest, so we only tick what's true. The test passed, so the first two boxes ticked themselves. A failed test would have crossed them out.", "Tests cannot see security holes, so that last box is yours. Read the code, then tick it."],
+    todo: () => "Tick the last box: it's safe." },
   { id: "send", at: () => "[data-guide=push]", act: () => "[data-guide=push]", done: (s) => !s.work && s.pile.some((c) => c.state === "done"),
     say: ["Only work that meets the Definition of Done counts as part of the Increment, the usable result of the Sprint.", "Yours does, so let's send it to users."],
     todo: () => "Press “Send to users”." },
@@ -1063,7 +1114,8 @@ const tourLayer = h("div", { id: "tour", hidden: true });
 const tdim = ["main", "hole"].map((k) => h("div", { class: "tdim " + k }));   // one dimmer with a cut-out (no seams), plus a blocker over the cut-out
 const tring = h("div", { class: "tring" });
 const tbox = h("div", { class: "tbox", role: "dialog", "aria-live": "polite" });
-tourLayer.append(...tdim, tring, tbox);
+const thand = h("div", { class: "thand", "aria-hidden": "true" }, h("span", { class: "tripple" }), h("span", { class: "tfinger" }, "\u{1F446}"));   // an animated hand that taps the control to press next
+tourLayer.append(...tdim, tring, thand, tbox);
 document.body.append(tourLayer);
 
 const tutorialDone = () => { try { return localStorage.getItem("tutorialDone:" + me.id) === "1"; } catch (_) { return false; } };
@@ -1185,7 +1237,7 @@ function tourGeometry() {
   const vw = innerWidth, vh = innerHeight, pad = 6;
   const cls = (e, x, y, w, h_) => { e.style.left = x + "px"; e.style.top = y + "px"; e.style.width = Math.max(0, w) + "px"; e.style.height = Math.max(0, h_) + "px"; };
   const [dim, hole] = tdim;
-  if (!el) { dim.style.clipPath = "none"; cls(hole, 0, 0, 0, 0); tring.style.display = "none"; placeBox(null); return; }
+  if (!el) { dim.style.clipPath = "none"; cls(hole, 0, 0, 0, 0); tring.style.display = "none"; thand.style.display = "none"; placeBox(null); return; }
   if (run.tut.needScroll || run.tut.scrolledFor !== sel) { try { el.scrollIntoView({ block: "center", inline: "nearest" }); } catch (_) { /* old browser */ } run.tut.needScroll = false; run.tut.scrolledFor = sel; }
   const b = el.getBoundingClientRect();
   const x1 = Math.max(0, Math.floor(b.left - pad)), y1 = Math.max(0, Math.floor(b.top - pad)), x2 = Math.min(vw, Math.ceil(b.right + pad)), y2 = Math.min(vh, Math.ceil(b.bottom + pad));
@@ -1193,7 +1245,18 @@ function tourGeometry() {
   cls(hole, x1, y1, x2 - x1, y2 - y1);
   hole.style.pointerEvents = talking ? "auto" : "none";     // while the guide talks the spotlight is for looking only
   cls(tring, x1, y1, x2 - x1, y2 - y1); tring.style.display = "block";
+  placeHand(talking ? null : { x1, y1, x2, y2 });
   placeBox({ x1, y1, x2, y2 });
+}
+
+// The hand sits just under the control (or above it near the bottom edge) and taps it; only while the player has to press something.
+function placeHand(r) {
+  if (!r) { thand.style.display = "none"; return; }
+  const cx = (r.x1 + r.x2) / 2, cy = (r.y1 + r.y2) / 2, below = r.y2 + 64 < innerHeight;
+  thand.classList.toggle("above", !below);
+  thand.style.display = "block";
+  thand.style.left = Math.round(cx) + "px"; thand.style.top = Math.round(cy) + "px";
+  thand.style.setProperty("--hand-drop", Math.round(below ? (r.y2 - r.y1) / 2 : -(r.y2 - r.y1) / 2) + "px");
 }
 
 // The box stays fully inside the window and never covers the highlighted control. If no side has room at the normal width,
@@ -1303,25 +1366,30 @@ function teamMood(s) {
 }
 
 // ---- Team dynamics: arguments between teammates, which you settle as the Scrum Master
-const HOW = { listen: "by listening to both", goal: "by going back to the Sprint Goal", chat: "by talking it out", sided: "by backing one of them" };
+const HOW = { listen: "by listening to both", goal: "by going back to the Sprint Goal", chat: "by talking it out" };
 function conflictCard(s) {
   const c = s.x && s.x.conflict;
   if (!c || !s.x.mood) return null;
-  const face = (id) => h("div", { class: "cside" }, h("span", { class: "avring r-bad" }, avatar(id, id === "dev2" ? "panicked" : "pushy")), h("b", {}, who(id)), h("small", {}, s.x.mood[id].feeling));
-  const btn = (id, label, hint, ready, extra = {}) => h("button", { class: "mchoice" + (ready ? "" : " notready") + (id === "dismiss" ? " quiet-choice" : ""), "data-mediate": id + (extra.side ? ":" + extra.side : ""), disabled: !!run.busy,
+  const heat = c.tension >= 75 ? ["Explosive", 5, "bad"] : c.tension >= 50 ? ["Heated", 4, "bad"] : c.tension >= 25 ? ["Tense", 3, "mid"] : ["Calm", 1, "good"];
+  const face = (id) => h("div", { class: "fo-side" }, h("span", { class: "avring r-bad" }, avatar(id, id === "dev2" ? "panicked" : "pushy")), h("b", {}, who(id)), h("small", {}, s.x.mood[id].feeling));
+  const meter = h("div", { class: "fo-heat", role: "img", "aria-label": `Tension ${heat[0]}` }, h("span", { class: "fo-bars" }, [1, 2, 3, 4, 5].map((n) => h("i", { class: n <= heat[1] ? heat[2] : "" }))), h("small", {}, heat[0]));
+  const act = (id, label, sub, hint, ready, cls = "") => h("button", { class: "fo-act " + cls + (ready ? "" : " notready"), type: "button", "data-mediate": id, disabled: !!run.busy,
     title: ready ? hint : "They are too upset for this yet. Lift their morale in the chat first.",
-    onclick: async () => { await cmd("mediate", { choice: id, ...extra }); if (id === "listen" && run.state.x.conflict && run.state.x.conflict.hearing) { run.channel = "mates"; run.sig = null; render(); const b = document.getElementById("chatbox"); if (b) b.focus(); } } }, h("b", {}, label), h("small", {}, ready ? hint : "Too upset: lift their morale first"));
+    onclick: async () => { await cmd("mediate", { choice: id }); if (id === "listen" && run.state.x.conflict && run.state.x.conflict.hearing) { run.channel = "mates"; run.sig = null; render(); const b = document.getElementById("chatbox"); if (b) b.focus(); } } },
+    h("b", {}, label), h("small", {}, ready ? sub : "too upset"));
   const by = Object.fromEntries(c.choices.map((x) => [x.id, x]));
-  return h("section", { class: "conflict" + (c.blocking ? " blocking" : ""), role: "alert", "aria-label": "Argument between teammates" },
-    h("div", { class: "chead", title: "Drag to move" }, ic("warn"), h("b", {}, `Argument: ${c.label}`), c.blocking ? h("span", { class: "cblock" }, "Work blocked") : null, c.hushed ? h("span", { class: "cblock calm" }, "Quiet for now") : null,
+  const live = run.lines.filter((l) => l.tone === "heated" || l.tone === "talk").slice(-3);
+  return h("section", { class: "fo" + (c.blocking ? " blocking" : ""), role: "alert", "aria-label": "Argument between teammates" },
+    h("div", { class: "fo-head chead", title: "Drag to move" }, h("span", { class: "fo-flag" }, ic("warn")), h("div", { class: "fo-title" }, h("b", {}, c.label), h("small", {}, c.blocking ? "Their work is blocked" : c.hushed ? "Quiet for now" : "Unsettled")),
       h("button", { class: "cwmin", type: "button", "aria-label": "Fold the argument away", title: "Fold away", onclick: (e) => { e.stopPropagation(); run.cwMin = true; syncConflictWin(run.state); } }, "–")),
-    c.hearing ? h("p", { class: "chearing" }, "They are explaining their sides in #teammates. Answer both of them there: say what you heard from each, and suggest a way forward.") : null,
-    h("p", { class: "cabout" }, c.about + (c.cause && !c.about.includes("harsh words") ? " " + c.cause : "") + " Left alone it spreads, hurts their work and costs you rating."),
-    h("div", { class: "cvs" }, face(c.a), h("div", { class: "cmid" }, vbar("Tension", c.tension, 100, c.tension >= 60 ? "bad" : c.tension >= 35 ? "mid" : "good", { tag: "span" }), h("span", { class: "vsb" }, "VS")), face(c.b)),
-    h("div", { class: "cchoices" }, btn("listen", by.listen.label, by.listen.hint, by.listen.ready), btn("goal", by.goal.label, by.goal.hint, by.goal.ready),
-      btn("side_a", "Back " + who(c.a), "Say " + who(c.a) + " is right. " + who(c.b) + " will feel betrayed.", true, { side: c.a }), btn("side_a", "Back " + who(c.b), "Say " + who(c.b) + " is right. " + who(c.a) + " will feel betrayed.", true, { side: c.b }),
-      btn("dismiss", by.dismiss.label, by.dismiss.hint, true)),
-    h("p", { class: "muted small" }, "Or talk to them in the chat: \"stop it\" quietens them for a while, kind and constructive words cool it down, cruel ones feed it."));
+    h("div", { class: "fo-body" },
+      h("div", { class: "fo-vs" }, face(c.a), h("div", { class: "fo-mid" }, h("span", { class: "fo-v" }, "VS"), meter), face(c.b)),
+      c.cause ? h("p", { class: "fo-cause" }, c.cause) : null,
+      live.length ? h("div", { class: "fo-live", "aria-label": "What they are saying" }, live.map((l) => h("div", { class: "fo-line sp-" + l.speaker }, h("span", { class: "fo-av" }, avatar(l.speaker, "calm")), h("p", {}, l.text)))) : null,
+      c.hearing ? h("div", { class: "fo-hearing" }, h("b", {}, "They are waiting for your answer"), h("span", { class: "fo-dots", title: "They lose patience if you take too long" }, Array.from({ length: 6 }, (_, n) => h("i", { class: n < c.hearing_left ? "on" : "" }))),
+        h("small", {}, "Write in #teammates what you heard from each of them and a way forward.")) : null,
+      h("div", { class: "fo-actions" }, act("listen", c.hearing ? "Hear them again" : "Hear both sides", "needs your answer", by.listen.hint, by.listen.ready, "main"), act("goal", "Sprint Goal", "one click", by.goal.hint, by.goal.ready, "main")),
+      h("button", { class: "fo-stop", type: "button", disabled: !!run.busy, title: by.dismiss.hint, onclick: () => cmd("mediate", { choice: "dismiss" }) }, "Tell them to stop")));
 }
 
 // The argument floats over the game like a window: drag it by its header, fold it into a small pill, and it stays out of the way of the chat.
@@ -1355,7 +1423,8 @@ function syncConflictWin(s) {
     });
   }
   if (w.dataset.drag) return;
-  const sig = JSON.stringify([c, s.x.mood[c.a].feeling, s.x.mood[c.b].feeling, !!run.busy, !!run.cwMin]);
+  const lastHeated = run.lines.filter((l) => l.tone === "heated" || l.tone === "talk").slice(-1)[0];
+  const sig = JSON.stringify([c, s.x.mood[c.a].feeling, s.x.mood[c.b].feeling, !!run.busy, !!run.cwMin, lastHeated ? lastHeated.id : 0]);
   if (w.dataset.sig === sig) return;
   w.dataset.sig = sig;
   w.classList.toggle("min", !!run.cwMin);
@@ -1430,7 +1499,7 @@ function slackApp(s) {
   const heatedNew = ch !== "mates" && mateLines.some((l) => l.tone === "heated" && l.id > run.chSeen.mates);
   const tab = (id, label) => h("button", { class: "chtab" + (ch === id ? " on" : "") + (id === "mates" && heatedNew ? " hot" : ""), role: "tab", "aria-selected": String(ch === id), type: "button",
     onclick: () => { run.channel = id; run.sig = null; render(); } }, label, unread[id] ? h("span", { class: "chbadge" }, String(unread[id])) : null);
-  const typing = chatting && run.chatBusy && Date.now() < run.chatBusy.until;
+  const typing = chatting && ((run.chatBusy && Date.now() < run.chatBusy.until) || (run.queue && run.queue.length));   // also while replies wait their turn to appear
   return h("div", { class: "slack" },
     h("aside", { class: "side", "aria-label": "Team members" },
       h("h3", {}, h("span", { class: "hash" }, "#"), "team-chat"), h("p", { class: "online" }, h("i", {}), "3 teammates online"), chatting ? teamMood(s) : null, real ? bondsEl(s) : null,
@@ -1591,9 +1660,9 @@ function playApp(s) {
         h("div", { class: "big-rating" }, h("b", {}, shown.toFixed(1)), h("span", { class: "stars", "aria-label": shown.toFixed(1) + " out of 5 stars" }, stars(shown))),
         h("small", { class: "muted" }, `Average of the ${list.length} reviews below`))),
     h("section", { class: "card", "aria-label": "Reviews" }, h("h2", {}, "Reviews"), h("p", { class: "sub" }, "What the public says about your updates. Your app rating is the average of these."),
-      list.map((it) => {
-        const k = it.k, who = REVIEWERS[it.idx % REVIEWERS.length];
-        return h("div", { class: "review" + (it.e && it.idx >= run.wallFresh ? " new" : "") }, h("span", { class: "rv rv" + (it.idx % 5), "aria-hidden": "true" }, who[0]),
+      list.map((it, n) => {
+        const k = it.k, who = REVIEWERS[it.idx % REVIEWERS.length], fresh = it.e && it.idx >= run.wallFresh;
+        return h("div", { class: "review" + (fresh ? " new" : ""), ...(fresh && !REDUCED ? { "data-seq": String(it.idx - run.wallFresh) } : {}) }, h("span", { class: "rv rv" + (it.idx % 5), "aria-hidden": "true" }, who[0]),
           h("div", {}, h("b", {}, who), h("div", { class: "stars sm", "aria-label": k + " stars" }, stars(k), " ", h("span", { class: "muted" }, QUIP[k])), h("div", {}, reviewBody(it))));
       })));
 }
@@ -2194,7 +2263,7 @@ function teamReport(t) {
   const stat = (n, l, cls = "") => h("div", { class: "tstat " + cls }, h("b", {}, String(n)), h("small", {}, l));
   return h("div", { class: "teamreport" }, h("h3", {}, "How the team ended up"), h("div", { class: "tcards" }, ["po", "dev1", "dev2"].map(card)),
     h("div", { class: "bonds" }, h("b", {}, "Team bonds"), Object.entries(t.rel).map(([k, r]) => { const [p, q] = k.split("|"); return h("span", { class: "bond b-" + r.word.toLowerCase() }, `${names[p]} & ${names[q]}`, h("em", {}, r.word)); })),
-    h("div", { class: "tstats" }, stat(t.morale, "Team morale", moodTone(t.morale)), stat(t.conflicts.resolved + t.conflicts.sided, "Fights settled", "good"), stat(t.conflicts.ignored, "Fights ignored", t.conflicts.ignored ? "bad" : ""),
+    h("div", { class: "tstats" }, stat(t.morale, "Team morale", moodTone(t.morale)), stat(t.conflicts.resolved, "Fights settled", "good"), stat(t.conflicts.ignored, "Fights ignored", t.conflicts.ignored ? "bad" : ""),
       t.open_conflict ? stat("!", "Left unsettled", "bad") : null));
 }
 const storyBubbles = (lines) => lines.map((l, i) => { const id = ["po", "dev1", "dev2"][i % 3]; return h("div", { class: "sbub sp-" + id }, h("span", { class: "avring" }, avatar(id, "calm")), h("p", {}, l)); });

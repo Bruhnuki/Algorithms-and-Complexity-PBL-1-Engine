@@ -150,7 +150,7 @@ def test_CODE5_run_shows_failure_still_pushable(content):
     assert content.tickets["final_price"]["run_shows_failure"]
     s2, ev = ship(s, content, "c1", "wrong_hidden")
     assert [e for e in ev if e["type"] == "pushed"][0]["result"] == "buggy"
-    assert s2["process_log"][-1] == "dod_dishonest"  # ticked "tests" without a green run
+    assert s2["process_log"][-1] == "dod_skipped"  # the failed run crossed the test boxes out, so they stay unticked and the push skips the checklist
 
 
 def test_CODE5_rejects_unflagged_patch_and_push_without_patch(content):

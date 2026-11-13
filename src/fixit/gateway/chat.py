@@ -232,6 +232,8 @@ class Chat:
             try:
                 r = self.ai.generate(self.messages(dev, text, tolerance, history, facts, v, will_take, item), SCHEMA, priority="interactive", max_tokens=170, temperature=0.8, model=self.model)
                 out = self.check(r.get("content"), dev, forbidden)
+                if out and any(re.search(rf"\b{n}\b", out["text"], re.I) and not re.search(rf"\b{n}\b", text, re.I) for n in ("ines", "tobi", "marlo") if NAMES[n] != dev):
+                    out = None   # off topic: it is answering or blaming a teammate the player never mentioned
                 if out:
                     out.update(source="llm", model=(r.get("usage") or {}).get("model"))
             except Exception:   # noqa: BLE001  (down, busy, slow: the rule-based reply keeps the chat going)

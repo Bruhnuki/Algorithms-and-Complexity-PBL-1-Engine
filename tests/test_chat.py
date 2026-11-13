@@ -667,8 +667,6 @@ def test_CF3_the_player_settles_a_fight_and_what_works_depends_on_their_mood(con
     assert s["x"]["conflict"] is not None
     s, ev = run(fight(30), content, "mediate", choice="goal")
     assert s["x"]["conflict"] is None
-    s, ev = run(fight(50), content, "mediate", choice="side_a", side="po")
-    assert s["x"]["conflict"] is None and s["x"]["mood"]["po"]["morale"] == 54 and s["x"]["mood"]["dev1"]["morale"] == 42 and s["x"]["rel"]["po|dev1"] >= 25   # resentment stays
     s, ev = run(fight(50), content, "mediate", choice="dismiss")
     assert s["x"]["conflict"]["round"] == 2 and s["x"]["conflict"]["hush"] == 5 and s["x"]["conflicts"]["ignored"] == 1 and s["x"]["mood"]["po"]["morale"] == 47   # quiet for a while, resented, not solved
     with pytest.raises(reducer.GameError):
@@ -699,7 +697,7 @@ def test_CF5_an_unresolved_fight_shows_in_the_summary_and_the_public_state(conte
     assert summ["team"]["open_conflict"] and summ["team"]["conflicts"]["ignored"] == 1 and set(summ["team"]["mood"]) == {"po", "dev1", "dev2"}
     assert any("Fights between teammates" in w for w in summ["wrong"])
     pub = reducer.public_state(s, content)["x"]
-    assert pub["conflict"]["label"] and {c["id"] for c in pub["conflict"]["choices"]} == {"listen", "goal", "side_a", "dismiss"} and pub["rel"]["dev1|dev2"]["word"] in ("Calm", "Tense", "Heated", "Explosive")
+    assert pub["conflict"]["label"] and {c["id"] for c in pub["conflict"]["choices"]} == {"listen", "goal", "dismiss"} and pub["rel"]["dev1|dev2"]["word"] in ("Calm", "Tense", "Heated", "Explosive")
 
 
 def test_CF6_the_argument_shows_up_in_slackish_without_the_player_asking_for_it(content, tmp_path):
@@ -910,3 +908,34 @@ def test_QA1_a_constructive_message_earns_tolerance_even_when_the_model_proposes
     assert out["source"] == "llm" and out["delta"] == 1
     assert say(C.Chat(content, FakeAi(ok(delta=0))), "po", "ok then")["delta"] == 0                    # nothing constructive: nothing earned
     assert say(C.Chat(content, FakeAi(ok(delta=2))), "po", "you are useless")["delta"] == -1         # and the model cannot talk its way past an insult
+
+
+def test_MN1_a_reply_never_names_a_teammate_the_player_did_not_mention(content):
+    off = ok(text="Tobi is overreacting again. Focus on your tickets.")
+    assert say(C.Chat(content, FakeAi(off)), "po", "how is it going today")["source"] == "fallback"           # blaming a teammate nobody mentioned: off topic
+    assert say(C.Chat(content, FakeAi(off)), "po", "Marlo, what do you think about Tobi?")["source"] == "llm"   # unless the player brought Tobi up
+    assert say(C.Chat(content, FakeAi(ok(text="Fine by me. Let us try it."))), "po", "how is it going today")["source"] == "llm"
+
+
+def test_MN2_the_hearing_verdict_comes_after_their_replies(content, tmp_path):
+    if not reducer._exp(content):
+        pytest.skip("learning mode is off")
+    app, c, rid = make(tmp_path, content)
+    for i in range(8):
+        c.post(f"/api/v1/runs/{rid}/chat", json={"text": f"@Tobi you are useless and lazy, round {i}"})
+        st = c.get(f"/api/v1/runs/{rid}/state").json()
+        if st["state"]["x"]["conflict"] or st["state"]["status"] != "active":
+            break
+    cf = st["state"]["x"]["conflict"]
+    if not cf:
+        pytest.skip("no fight started this time")
+    c.post(f"/api/v1/runs/{rid}/commands", json={"client_seq": 5001, "type": "mediate", "payload": {"choice": "listen"}})
+    c.post(f"/api/v1/runs/{rid}/chat", json={"text": "Thank you both for explaining. I hear what each of you needs, so let's agree one clear priority per day together.", "channel": "mates"})
+    st = c.get(f"/api/v1/runs/{rid}/state").json()
+    lines = st["lines"]
+    mine = max(i for i, ln in enumerate(lines) if ln["speaker"] == "you")
+    after = lines[mine + 1:]
+    replies = [i for i, ln in enumerate(after) if ln["tone"] == "talk"]
+    settled = [i for i, ln in enumerate(after) if ln["tone"] == "banter"]
+    if st["state"]["x"]["conflicts"]["resolved"] and replies and settled:
+        assert max(replies) < min(settled)                                   # they answer you first, then it reads as settled

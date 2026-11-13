@@ -49,8 +49,7 @@ RESOLVED = {   # how it ended -> speaker -> what they say once it is over
     "goal": {"dev1": "Sprint Goal. Right, we want the same thing. Fine. New rule: ask before piling on.", "dev2": "Okay! A working rule helps. I can follow a rule.",
              "po": "Agreed. One priority at a time. Back to work."},
     "chat": {"dev1": "...Okay. That helped, actually. Let's drop it.", "dev2": "Thanks. I'm sorry I got heated too.", "po": "Alright, point taken. Let's move on."},
-    "sided": {"dev1": "Fine. If that's the call, that's the call.", "dev2": "Okay... I guess that's decided. Sorry.", "po": "Noted. Let's just get this done."}}
-SIDED_LOSER = "So I'm the problem. Great. Fine."
+}
 UNMOVED = {"dev1": "I'm not ready to talk. Not while I'm this fed up.", "dev2": "I can't hear this right now, I'm too upset. Please, later.", "po": "Not now. I'm too angry to be reasonable."}
 DISMISSED = {"dev1": "'Stop arguing' isn't a solution. It's a gag.", "dev2": "You just told us to stop... but nothing's solved. It's still there.", "po": "Telling us to be quiet doesn't fix a thing."}
 PLAIN = {"dev1": "Ines", "dev2": "Tobi", "po": "Marlo"}

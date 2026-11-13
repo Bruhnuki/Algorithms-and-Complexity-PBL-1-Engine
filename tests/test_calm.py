@@ -685,3 +685,38 @@ def test_TUTORIAL3_api_creates_a_practice_run_and_hides_it_from_the_instructor(t
     assert r2.json()["state"]["x"]["tutorial"] is False and r2.json()["state"]["guide"]["pending"]["id"] == "s1_backlog_owner"
     rows = i.get(f"/api/v1/instructor/cohorts/{i.info['cohort_id']}/runs").json()["runs"]
     assert [row["run_id"] for row in rows] == [r2.json()["id"]]       # the practice sprint is not listed
+
+
+def test_TUTORIAL4_nothing_in_the_practice_sprint_costs_morale(calm):
+    s = tutorial_run(calm)
+    before = {d: dict(v) for d, v in s["x"]["mood"].items()}
+    s, _ = run(settle(s), calm, "advance_stage", to="STANDUP")
+    s, _ = run(s, calm, "reply_standup", answer="wrong")        # a lie, a failed test and a dropped item would all hurt in a real run
+    s, _ = run(s, calm, "advance_stage", to="BUILD")
+    cid = next(c["id"] for c in s["pile"] if c["ticket"])
+    s, ev = ship(s, calm, cid, effect="wrong_hidden", honest=False, dod=False)
+    s, _ = run(s, calm, "open_card", card_id=next(c["id"] for c in s["pile"] if c["state"] == "pile" and c["ticket"]))
+    for d, v in s["x"]["mood"].items():
+        assert v["morale"] >= before[d]["morale"] and v["sanity"] >= before[d]["sanity"], (d, v, before[d])
+
+
+def test_DOD1_the_test_boxes_follow_the_test_result(calm):
+    s = start_sprint(reducer.start_run(3, calm)[0], calm)
+    cid = next(c["id"] for c in s["pile"] if c["ticket"])
+    t = calm.tickets[next(c["ticket"] for c in s["pile"] if c["id"] == cid)]
+    s, _ = run(s, calm, "open_card", card_id=cid)
+    if t["kind"] == "fix":
+        s, _ = run(s, calm, "flag_line", line_no=t["buggy_line"])
+    bad = next(o for o in t["options"] if o["effect"] != "correct")
+    s, _ = run(s, calm, "select_patch", option_id=bad["id"])
+    s, _ = run(s, calm, "run_script")
+    w = reducer.public_state(s, calm)["work"]
+    assert w["last_run"]["all_pass"] is False and not w["dod"]["tests"] and not w["dod"]["matches_doc"]     # a failed run crosses them out
+    s, _ = run(s, calm, "toggle_dod", box="tests")                                                          # and they cannot be ticked by hand afterwards
+    assert not reducer.public_state(s, calm)["work"]["dod"]["tests"]
+    good = next(o for o in t["options"] if o["effect"] == "correct")
+    s, _ = run(s, calm, "select_patch", option_id=good["id"])
+    s, _ = run(s, calm, "run_script")
+    w = reducer.public_state(s, calm)["work"]
+    assert w["last_run"]["all_pass"] and w["dod"]["tests"] and w["dod"]["matches_doc"] and not w["dod"]["no_security"]   # a pass ticks them; security stays the player's call
+

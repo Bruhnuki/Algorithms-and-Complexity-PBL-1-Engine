@@ -71,3 +71,5 @@ Simulation tab (priority 1) -> in another window play and chat in Slackish -> En
 ## QA notes
 - A scripted QA pass (roles, simulation, engines, chat rules, morale, fights, hearing, game over, summary, 6 parallel players) found and fixed: a stress sweep accepted arrival rates of 0 (now rejected), tolerance did not move when the model proposed 0 for a plainly constructive message (the rules now guarantee at least +1), and the channel tabs and chat were cramped on phones.
 - Known limits: sign-up/login is rate-limited to 10 per minute per address (so bulk test accounts need pacing); the first tour of a brand-new account walks through the real run step by step and blocks free typing until each step is acknowledged; the small chat model can occasionally answer off topic.
+
+- There is no "back one of them" any more: a Scrum Master facilitates, he does not pick a winner. The argument window offers Hear both sides, Sprint Goal, and a quiet "Tell them to stop".

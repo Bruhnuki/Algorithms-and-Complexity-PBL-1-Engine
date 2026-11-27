@@ -347,3 +347,10 @@ def test_HOST_cookie_is_secure_except_on_loopback_and_tailscale_and_healthz_repo
         assert ("secure" in r.headers["set-cookie"].lower()) is secure, host
     assert TestClient(env.app).get("/healthz").json() == {"ok": True, "ai": "off"}
     
+
+def test_NOTICE_account_changed_email_has_html_with_a_reset_button():
+    from fixit.api.account import notice_email, Mailer
+    link = Mailer(console=False).link("forgot")
+    text, html = notice_email("password was reset", link)
+    assert link.endswith("/play/#forgot") and link in text and link in html
+    assert 'href="' + link + '"' in html and "Reset my password" in html and "password was reset" in html

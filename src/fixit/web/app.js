@@ -1,8 +1,6 @@
 import { runWelcome, flowChart, SPRINT_NODES } from "/welcome.js";
 import { TERMS, CONCEPTS } from "/guide.js";
 TERMS.morale = ["Team morale", "How the team feels, from 0 to 100. Kind, honest messages and coaching lift it. Insults, mistakes and silence lower it. Low morale makes their work fail more, and if it falls too low the team gives up and the game is over. The chat has each teammate's morale and sanity."];
-import { simulationTab } from "/sim.js";
-import { enginesTab } from "/engines.js";
 // Front end: draws server state, sends commands. No game rules live here (scores, costs, results all come from the server).
 const root = document.getElementById("root");
 const nav = document.getElementById("nav");
@@ -89,8 +87,8 @@ function avatar(who, tone) {
   return svg;
 }
 
-// The session cookie is HttpOnly and lasts 8 hours; the CSRF token is kept in localStorage so a refresh (or a second tab) stays signed in.
-const saveCsrf = (v) => { csrf = v || ""; try { if (csrf) localStorage.setItem("csrf", csrf); else localStorage.removeItem("csrf"); } catch (_) { /* storage can be blocked: a refresh then asks the server for a new token */ } };
+// The session cookie is HttpOnly and lasts 8 hours; the CSRF token lives in memory and is re-issued after a refresh.
+const saveCsrf = (v) => { csrf = v || ""; };   // kept in memory only: a refresh asks the server for a new token
 async function api(path, method = "GET", body, retried = false) {
   const opt = { method, headers: { "Content-Type": "application/json" }, credentials: "same-origin" };
   if (csrf) opt.headers["X-CSRF-Token"] = csrf;
@@ -101,43 +99,220 @@ async function api(path, method = "GET", body, retried = false) {
     saveCsrf((await api("/api/v1/auth/csrf")).csrf);
     return api(path, method, body, true);
   }
+  if (r.status === 403 && data.code === "ACCOUNT_LOCKED" && path !== "/api/v1/auth/login") { saveCsrf(""); me = null; authScreen(); toast("bad", data.detail); }   // locked by the head admin while logged in
+  if (r.status === 429 && (data.code === "RATE_LIMITED" || data.code === "AI_RATE_LIMITED")) rateLimited(data.detail, data.code);
+  if (r.status === 429 && data.code === "LOCKED_OUT") lockAuth(60);   // too many sign-in, sign-up or reset tries: say so and freeze the form
   if (!r.ok) throw Object.assign(new Error(data.detail || data.code || r.statusText), { code: data.code, status: r.status });
   return data;
 }
+// Freezes the buttons and fields of the card on screen while the wait lasts, under the same countdown banner the other rate limits use.
+function lockAuth(seconds) {
+  showRateLimit({ tier: "normal", reason: null, auth: true, until: Date.now() + seconds * 1000, total: seconds });
+  const dead = [...document.querySelectorAll(".card button:not(:disabled), .card input:not(:disabled), .card select:not(:disabled)")];
+  dead.forEach((e) => { e.disabled = true; });
+  setTimeout(() => dead.forEach((e) => { e.disabled = false; }), seconds * 1000);
+}
 
 // ------------------------------------------------------------ auth
-function authScreen() {
-  nav.replaceChildren();
-  const err = h("div", { class: "err", role: "alert" });
-  const f = {};
-  const field = (id, label, type = "text") => { f[id] = h("input", { id, type, autocomplete: type === "password" ? "current-password" : "off" }); return [h("label", { for: id }, label), f[id]]; };
-  const role = h("select", { id: "role", onchange: () => { codeBox.hidden = role.value !== "instructor"; } }, h("option", { value: "student" }, "Student"), h("option", { value: "instructor" }, "Instructor"));
-  const codeBox = h("div", { hidden: true }, ...field("code", "Instructor code"));   // only instructors need a code
-  const go = async (kind) => {
-    err.textContent = "";
+// Strength hint under a new-password field, and a "Show" box so people can check what they typed (ASVS 2.1.8, 2.1.12).
+function pwEye(input) {
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = (...d) => { const e = document.createElementNS(NS, "svg"); e.setAttribute("viewBox", "0 0 24 24"); e.setAttribute("width", "22"); e.setAttribute("height", "22"); e.setAttribute("fill", "none"); e.setAttribute("stroke", "currentColor"); e.setAttribute("stroke-width", "2"); e.setAttribute("stroke-linecap", "round"); e.setAttribute("stroke-linejoin", "round"); e.setAttribute("aria-hidden", "true");
+    d.forEach(([t, attrs]) => { const n = document.createElementNS(NS, t); for (const k in attrs) n.setAttribute(k, attrs[k]); e.append(n); }); return e; };
+  const eye = () => svg(["path", { d: "M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z" }], ["circle", { cx: 12, cy: 12, r: 3 }]);
+  const eyeOff = () => svg(["path", { d: "M17.9 17.9A10.9 10.9 0 0 1 12 19C5 19 1 12 1 12a18 18 0 0 1 5.1-5.9M9.9 4.2A10.7 10.7 0 0 1 12 4c7 0 11 8 11 8a18 18 0 0 1-2.2 3.2M1 1l22 22" }]);
+  const btn = h("button", { type: "button", class: "pweye", "aria-label": "Show password", "aria-pressed": "false" });
+  btn.append(eye());
+  btn.addEventListener("click", () => { const show = input.type === "password"; input.type = show ? "text" : "password"; btn.replaceChildren(show ? eyeOff() : eye()); btn.setAttribute("aria-label", show ? "Hide password" : "Show password"); btn.setAttribute("aria-pressed", String(show)); });
+  setTimeout(() => { if (input.parentNode && !input.parentNode.classList.contains("pwwrap")) { const w = h("div", { class: "pwwrap" }); input.replaceWith(w); w.append(input, btn); } }, 0);
+}
+function pwHelpers(input) {
+  const RULES = [["12 or more characters", (v) => v.length >= 12], ["A lowercase letter (a-z)", (v) => /[a-z]/.test(v)], ["A capital letter (A-Z)", (v) => /[A-Z]/.test(v)],
+    ["A number (0-9)", (v) => /\d/.test(v)], ["A special character (! @ # $ ...)", (v) => /[^A-Za-z0-9]/.test(v)]];
+  const items = RULES.map(([label]) => h("li", { class: "pwrule" }, h("span", { class: "pwmark", "aria-hidden": "true" }, "○"), label));
+  const update = () => RULES.forEach(([, ok], i) => { const done = ok(input.value); items[i].classList.toggle("done", done); items[i].firstChild.textContent = done ? "✓" : "○"; });
+  input.addEventListener("input", update);
+  pwEye(input);
+  return [h("ul", { class: "pwrules", "aria-live": "polite" }, items)];
+}
+// Registration is finished by the 6-digit code emailed to the new player: the account only works after the right code is entered.
+function otpScreen(email, password, askNew, mailOk = true) {
+  const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6", placeholder: "000000", "aria-label": "6-digit code from your email" });
+  const msg = h("div", { class: "err", role: "alert" }), info = h("p", { class: "muted" }, "We sent a 6-digit code to ", h("b", {}, email), ". It is valid for 10 minutes and works once.");
+  const warn = h("div", { class: "err", role: "alert", hidden: mailOk }, "Email is not set up on this server, so no code was sent. Ask the person who runs the game to set up mail.");
+  const resend = h("button", { type: "button", class: "link" }, "Send a new code");
+  let wait = 0, tick = null;
+  const cool = (s) => { wait = s; clearInterval(tick); const paint = () => { resend.disabled = wait > 0; resend.textContent = wait > 0 ? `Send a new code (${wait}s)` : "Send a new code"; }; paint(); tick = setInterval(() => { wait -= 1; if (!resend.isConnected || wait <= 0) clearInterval(tick); paint(); }, 1000); };
+  const ask = async () => { msg.textContent = ""; try { const r = await api("/api/v1/auth/resend-verification", "POST", { email }); info.textContent = r.mail_configured === false ? "No email can be sent from this server right now." : "A new code is on its way."; warn.hidden = r.mail_configured !== false; cool(30); } catch (e) { msg.textContent = e.message; } };
+  resend.addEventListener("click", ask);
+  const verify = async (ev) => {
+    ev.preventDefault(); msg.textContent = "";
+    if (!/^\d{6}$/.test(code.value.trim())) { msg.textContent = "Type the 6 digits from the email."; return; }
     try {
-      if (kind === "register") {
-        const body = { email: f.email.value, password: f.password.value, display_name: f.name.value || "Player", role: role.value };
-        if (role.value === "instructor" && f.code.value) body.instructor_code = f.code.value;
-        const r = await api("/api/v1/auth/register", "POST", body);
-        if (r.join_code) alert("Your cohort join code: " + r.join_code);
-      }
-      const l = await api("/api/v1/auth/login", "POST", { email: f.email.value, password: f.password.value });
+      await api("/api/v1/auth/verify-otp", "POST", { email, code: code.value.trim() });
+      toast("good", "Email confirmed. Log in to start."); authScreen(email);   // the login needs its own picture test, so the person types the password once more
+    } catch (e) { msg.textContent = e.message; code.select(); }
+  };
+  mount(h("section", { class: "card narrow" }, h("h2", {}, "Check your email"), info, warn,
+    h("form", { onsubmit: verify }, h("label", { for: "otp6" }, "6-digit code"), (code.id = "otp6", code), msg,
+      h("div", { class: "row" }, h("button", { class: "primary", type: "submit" }, "Verify and continue"), resend, h("button", { type: "button", class: "link", onclick: authScreen }, "Back")))));
+  code.focus();
+  if (askNew) ask(); else cool(30);
+}
+
+// The picture test is a popup that opens when the person presses a button (Log in, Register, Forgot password); the letters typed there go with the request.
+// A server without the picture test answers 404 to the picture request, and then no popup opens. One picture works once, so every press fetches a new one.
+function captchaGate(err) {
+  const cap = { token: null, answer: "" };
+  const img = h("img", { class: "captcha-img", alt: "Picture test: letters to type", width: "180", height: "60" });
+  const input = h("input", { id: "captcha", autocomplete: "off", maxlength: "8", "aria-label": "Type the letters from the picture" });
+  const note = h("div", { class: "err", role: "alert" });
+  const load = async () => { const r = await api("/api/v1/auth/captcha"); cap.token = r.token; img.src = r.image; input.value = ""; note.textContent = ""; };
+  const ready = async () => {
+    try { await load(); } catch (e) { if (e.code === "LOCKED_OUT") return false; cap.token = null; return true; }   // the server does not ask for a picture test
+    return new Promise((done) => {
+      const dlg = h("dialog", { class: "captcha-dlg", "aria-labelledby": "captcha-h" },
+        h("form", { method: "dialog", onsubmit: (e) => {
+          e.preventDefault();
+          if (!input.value.trim()) { note.textContent = "Type the letters you see."; input.focus(); return; }
+          cap.answer = input.value; finish(true);
+        } },
+          h("h3", { id: "captcha-h" }, "Prove you are a person"), h("p", { class: "muted" }, "Type the letters you see."), img, input, note,
+          h("button", { class: "primary cap-go", type: "submit" }, "Continue"),
+          h("div", { class: "cap-sub" }, h("button", { type: "button", onclick: () => load().catch(() => {}) }, "New picture"), h("button", { type: "button", onclick: () => finish(false) }, "Cancel"))));
+      const finish = (ok) => { dlg.close(); dlg.remove(); done(ok); };
+      dlg.addEventListener("cancel", (e) => { e.preventDefault(); finish(false); });   // Esc
+      document.body.append(dlg); dlg.showModal(); input.focus();
+    });
+  };
+  return { ready, load: () => {}, withCap: (body) => (cap.token ? { ...body, captcha: cap.token, captcha_answer: cap.answer } : body) };
+}
+
+const authField = (f, id, label, type = "text") => { f[id] = h("input", { id, type, autocomplete: type === "password" ? "current-password" : "off" }); return [h("label", { for: id }, label), f[id]]; };
+
+function authScreen(email = "") {
+  if (typeof email !== "string") email = "";   // used as a click handler too
+  if (/^#invite=\d{6}$/.test(location.hash) || location.hash.includes("staff")) return registerScreen();   // the emailed instructor link opens sign-up
+  nav.replaceChildren();
+  const err = h("div", { class: "err", role: "alert" }), f = {}, gate = captchaGate(err);
+  if (location.hash === "#forgot") { err.className = "good-msg"; err.textContent = "Type your email, then press Forgot password? and we will send you a reset link."; }   // from the "your account changed" email
+  const otpBox = h("div", { hidden: true }, ...authField(f, "otp", "Authenticator code (6 digits)"));
+  const forgot = h("button", { type: "button", class: "link", onclick: async () => {
+    err.className = "err"; err.textContent = "";
+    if (!f.email.value) { err.textContent = "Type your email first."; return; }
+    if (!(await gate.ready())) return;
+    try {
+      await api("/api/v1/auth/password-reset/request", "POST", gate.withCap({ email: f.email.value }));
+      err.className = "good-msg"; err.textContent = "Success: a reset link was sent to " + f.email.value.trim() + ". Check your inbox.";
+    } catch (e) { err.className = "err"; err.textContent = e.code === "NOT_REGISTERED" ? "This email is not registered." : e.message; }
+    gate.load();
+  } }, "Forgot password?");
+  const login = async () => {
+    err.className = "err"; err.textContent = "";
+    if (!f.email.value.trim() || !f.password.value) { err.textContent = "Type your email and password first."; return; }   // no picture test for an empty form
+    if (!(await gate.ready())) return;
+    try {
+      const l = await api("/api/v1/auth/login", "POST", gate.withCap({ email: f.email.value, password: f.password.value, otp: f.otp.value.trim() || undefined }));
       saveCsrf(l.csrf);
       await start();
-    } catch (e) { err.textContent = e.message; }
+    } catch (e) {
+      err.textContent = e.message; gate.load();
+      if (e.code === "MFA_REQUIRED") otpBox.hidden = false;
+      if (e.code === "EMAIL_NOT_VERIFIED") err.append(" ", h("button", { class: "link", onclick: () => otpScreen(f.email.value, f.password.value, true) }, "Enter the code (or get a new one)"));
+    }
   };
-  mount(h("section", { class: "card narrow" }, h("h2", {}, "Log in or register"),
-    ...field("email", "Email", "email"), ...field("password", "Password (10+ characters)", "password"),
-    ...field("name", "Display name"), h("label", { for: "role" }, "Role"), role,
-    codeBox, err,
-    h("div", { class: "row" }, h("button", { class: "primary", onclick: () => go("login") }, "Log in"), h("button", { onclick: () => go("register") }, "Register"))));
+  mount(h("section", { class: "card narrow" }, h("h2", {}, "Log in"),
+    h("form", { onsubmit: (e) => { e.preventDefault(); login(); } },
+      ...authField(f, "email", "Email", "email"), ...authField(f, "password", "Password", "password"), (pwEye(f.password), null), otpBox, err,
+      h("button", { class: "primary auth-go", type: "submit" }, "Log in"),
+      h("div", { class: "auth-links" }, forgot, h("button", { type: "button", class: "link", onclick: () => registerScreen() }, "Create an account")))));
+  if (email) { f.email.value = email; f.password.focus(); }
+}
+
+function registerScreen() {
+  nav.replaceChildren();
+  const err = h("div", { class: "err", role: "alert" }), f = {}, gate = captchaGate(err);
+  const invite = /^#invite=(\d{6})$/.exec(location.hash);   // the emailed instructor link opens sign-up with the code filled in
+  const staff = location.hash.includes("staff") || !!invite;   // the staff sign-up is hidden: open the page as /play/#staff to see it
+  const role = h("select", { id: "role", onchange: () => { codeBox.hidden = role.value !== "instructor"; classBox.hidden = role.value !== "student"; } }, h("option", { value: "student" }, "Student"), h("option", { value: "instructor" }, "Instructor"));
+  const codeBox = h("div", { hidden: true }, ...authField(f, "code", "Instructor code (6 digits, from the head admin)"));
+  const classBox = h("div", {}, ...authField(f, "cls", "Class code (optional: from your instructor)"));
+  if (invite) { role.value = "instructor"; codeBox.hidden = false; classBox.hidden = true; f.code.value = invite[1]; }
+  const register = async () => {
+    err.className = "err"; err.textContent = "";
+    if (!f.email.value.trim() || !f.password.value) { err.textContent = "Type your email and password first."; return; }   // no picture test for an empty form
+    if (!(await gate.ready())) return;
+    try {
+      const body = { email: f.email.value, password: f.password.value, display_name: f.name.value.trim() || "Player", role: role.value };
+      if (role.value === "instructor" && f.code.value) body.instructor_code = f.code.value;
+      if (role.value === "student" && f.cls.value.trim()) body.cohort_code = f.cls.value.trim();
+      const r = await api("/api/v1/auth/register", "POST", gate.withCap(body));
+      if (r.join_code) alert("Your cohort join code: " + r.join_code);
+      if (r.otp_required) return otpScreen(f.email.value, f.password.value, false, r.mail_configured !== false);   // the account is created but inactive until the emailed code is entered
+      saveCsrf((await api("/api/v1/auth/login", "POST", { email: f.email.value, password: f.password.value })).csrf);
+      await start();
+    } catch (e) { err.textContent = e.message; gate.load(); }
+  };
+  mount(h("section", { class: "card narrow" }, h("h2", {}, "Create an account"),
+    h("form", { onsubmit: (e) => { e.preventDefault(); register(); } },
+      ...authField(f, "email", "Email", "email"), ...authField(f, "password", "Password", "password"), ...pwHelpers(f.password),
+      ...authField(f, "name", "Display name (optional)"), ...(staff ? [h("label", { for: "role" }, "Role"), role] : []),
+      codeBox, classBox, err,
+      h("button", { class: "primary auth-go", type: "submit" }, "Register"),
+      h("div", { class: "auth-links" }, h("button", { type: "button", class: "link", onclick: () => { history.replaceState(null, "", location.pathname); authScreen(); } }, "Already have an account? Log in")))));
+}
+
+// Links from the emails open /play/#verify=TOKEN or /play/#reset=TOKEN.
+function linkScreen(kind, token) {
+  history.replaceState(null, "", location.pathname);   // the token must not stay in the address bar
+  const err = h("div", { class: "err", role: "alert" }), pw = h("input", { type: "password", autocomplete: "new-password" });
+  const done = (msg) => mount(h("section", { class: "card narrow" }, h("p", {}, msg), h("button", { class: "primary", onclick: authScreen }, "Go to log in")));
+  if (kind === "verify") return api("/api/v1/auth/verify-email", "POST", { token }).then(() => done("Email confirmed. You can log in now."), (e) => done(e.message));
+  mount(h("section", { class: "card narrow" }, h("h2", {}, "Choose a new password"), h("label", {}, "New password"), pw, ...pwHelpers(pw), err,
+    h("button", { class: "primary", onclick: () => api("/api/v1/auth/password-reset/confirm", "POST", { token, password: pw.value }).then(() => done("Password changed. Log in with the new one."), (e) => { err.textContent = e.message; }) }, "Change password")));
+}
+
+// Security: change password, and turn the authenticator app on or off.
+async function securityScreen() {
+  me = await api("/api/v1/me");
+  const msg = h("div", { class: "err", role: "alert" }), box = h("div", {}), inp = (label, type = "password") => { const i = h("input", { type, autocomplete: "off" }); pwEye(i); return [h("label", {}, label), i, i]; };
+  const delPw = h("input", { type: "password", autocomplete: "off" }), _e = pwEye(delPw), [l1, cur, c1] = inp("Current password"), [l2, nw, n1] = inp("New password");
+  const say = (p, ok) => p.then(() => { msg.textContent = ok; }, (e) => { msg.textContent = e.message; });
+  const draw = async () => {
+    if (me.mfa) {
+      const [l3, otp, o1] = inp("Code from your app", "text"), [l4, pw, p1] = inp("Your password");
+      box.replaceChildren(h("p", { class: "acct-status on" }, "Authenticator app is ON"), h("p", { class: "muted" }, "To turn it off, enter a current code and your password."), h("div", { class: "acct-field" }, l3, o1), h("div", { class: "acct-field" }, l4, p1),
+        h("button", { onclick: async () => { try { await api("/api/v1/auth/mfa/disable", "POST", { otp: otp.value, password: pw.value }); me.mfa = false; msg.textContent = ""; draw(); } catch (e) { msg.textContent = e.message; } } }, "Turn off"));
+    } else {
+      const [l3, otp, o1] = inp("Code from your app", "text");
+      box.replaceChildren(h("p", { class: "acct-status off" }, "Authenticator app is OFF"), h("p", { class: "muted" }, "Adds a 6-digit code from your phone to every login."), h("button", { class: "primary", onclick: async () => {
+        const s = await api("/api/v1/auth/mfa/setup", "POST", {});
+        box.replaceChildren(h("p", {}, "In an authenticator app (Google Authenticator, Authy, 1Password) add a key by typing this setup key, time-based:"), h("pre", { class: "code" }, s.secret),
+          h("div", { class: "acct-field" }, l3, o1), h("button", { class: "primary", onclick: async () => { try { const r = await api("/api/v1/auth/mfa/enable", "POST", { otp: otp.value }); me.mfa = true; msg.textContent = ""; await draw(); box.prepend(h("p", {}, "Save these recovery codes now. Each works once if you lose your phone, and they are not shown again:"), h("pre", { class: "code" }, r.recovery_codes.join("\n"))); } catch (e) { msg.textContent = e.message; } } }, "Turn on"));
+      } }, "Set up"));
+    }
+  };
+  await draw();
+  const field = (label, input) => h("div", { class: "acct-field" }, label, input);
+  const panel = (title, sub, ...kids) => h("section", { class: "acct-panel" }, h("h3", {}, title), sub ? h("p", { class: "muted" }, sub) : "", ...kids);
+  mount(h("div", { class: "acct" },
+    h("div", { class: "acct-head" }, h("button", { class: "a-back", onclick: start }, "Back"), h("h2", {}, "Account security")),
+    me.mfa_required && !me.mfa ? h("div", { class: "acct-warn" }, "Instructors must turn on the authenticator app before opening student data.") : "",
+    panel("Password", "Use at least 12 characters. A short phrase of several words works well.", field(l1, c1), field(l2, n1), ...pwHelpers(nw),
+      h("button", { class: "primary", onclick: () => say(api("/api/v1/auth/password", "POST", { current: cur.value, new: nw.value }), "Password changed.") }, "Change password")),
+    panel("Two-step login", "", box),
+    panel("Your data", "Download everything we hold about you. Anonymous game moves stay for the study even if you delete your account.",
+      h("button", { onclick: async () => { try { const d = await api("/api/v1/me/export"); const a = h("a", { href: URL.createObjectURL(new Blob([JSON.stringify(d, null, 2)], { type: "application/json" })), download: "my-fixit-data.json" }); a.click(); } catch (e) { msg.textContent = e.message; } } }, "Download my data")),
+    h("section", { class: "acct-panel danger" }, h("h3", {}, "Delete account"), h("p", { class: "muted" }, "Removes your name, email, chat text and login records. This cannot be undone."),
+      field(h("label", {}, "Your password"), delPw),
+      h("button", { class: "a-danger", onclick: async () => { if (!confirm("Delete your account? This cannot be undone.")) return; try { await api("/api/v1/me/erase", "POST", { password: delPw.value }); saveCsrf(""); me = null; authScreen(); } catch (e) { msg.textContent = e.message; } } }, "Delete my account")),
+    msg));
 }
 
 async function start() {
   me = await api("/api/v1/me");
-  nav.replaceChildren(h("span", { class: "muted" }, me.display_name + " · " + me.role + " "), h("button", { onclick: logout }, "Log out"));
-  if (me.role === "instructor") return instructorScreen();
+  nav.replaceChildren(...[h("span", { class: "muted" }, me.display_name + " · " + me.role + (me.class_name ? " · " + me.class_name : "") + " "), me.role === "student" ? h("button", { onclick: classScreen_student }, "Class") : null, h("button", { onclick: securityScreen }, "Security"), h("button", { onclick: logout }, "Log out")].filter(Boolean));
+  if (me.role === "instructor") return me.mfa_required && !me.mfa ? securityScreen() : instructorScreen();
   if (!welcomed()) return runWelcome({ h, ic, mount, onDone: () => { markWelcomed(); afterWelcome(); } });   // right after sign-up, once per player
   return afterWelcome();
 }
@@ -153,6 +328,7 @@ async function logout() { try { await api("/api/v1/auth/logout", "POST", {}); } 
 function consentScreen() {
   mount(h("section", { class: "card narrow" }, h("h2", {}, "Before you play"),
     h("p", {}, "This pilot logs your game actions and the dialogue you see so your instructor and the research team can study learning. Transcripts are kept only for the pilot period."),
+    h("p", { class: "muted" }, "We keep your email, display name, game moves, chat text and login times, on the host computer. The only message that leaves it is the email we send you to confirm your address or reset your password, through the mail server the host sets up. Under the Data Privacy Act of 2012 (RA 10173) you can download your data or delete your account at any time from Security."),
     h("button", { class: "primary", onclick: async () => { await api("/api/v1/consent", "POST", {}); start(); } }, "I agree")));
 }
 
@@ -1199,7 +1375,7 @@ function tutBox(s) {
     else if (!step.act) { tutGo(t.step + 1); if (run && run.tut && !run.tut.finished) { run.sig = null; render(); } }   // redraw: a step can reveal part of the screen (the mood bars)
     else { t.phase = "do"; t.key = null; run.sig = null; render(); }
   } }, last ? "Got it" : "Next"));
-  if (t.replay) buttons.push(h("button", { class: "quiet", onclick: finishTutorial }, "Skip tutorial"));   // returning players only: the first run cannot be skipped
+  buttons.push(h("button", { class: "quiet", onclick: finishTutorial }, "Skip tutorial"));
   const who_ = cur.who === "herb" ? h("span", { class: "heron", "aria-hidden": "true" }, ic("c-heron")) : h("span", { class: "heron", "aria-hidden": "true" }, avatar(cur.who, "calm"));
   return [dots, h("div", { class: "tspeak" }, who_, h("p", { class: "tsay" }, richText(cur.text))), buttons.length ? h("div", { class: "row" }, buttons) : null];
 }
@@ -1470,6 +1646,35 @@ function chatForm(s, ch = "team") {
   const send = h("button", { class: "primary", type: "submit", disabled: busy || s.status !== "active" }, busy ? "Waiting…" : "Send");
   return h("form", { class: "chatform", onsubmit: (e) => { e.preventDefault(); sendChat(d.text, ch); } }, input, send);
 }
+// detail is "tier:reason:seconds" from the server. Also lets a presenter show it: add #ratedemo or #ratedemo-vpn to the address.
+function rateLimited(detail, code) {
+  const [tier, reason, w] = String(detail).split(":"), n = +w || 30;
+  showRateLimit({ tier, reason: reason === "-" ? null : reason, ai: code === "AI_RATE_LIMITED", until: Date.now() + n * 1000, total: n });
+}
+if (/^#ratedemo/.test(location.hash)) setTimeout(() => rateLimited(location.hash === "#ratedemo-vpn" ? "vpn:listed:30" : "normal:burst:30", "RATE_LIMITED"), 400);
+// Site-wide banner pinned to the top of every screen until the wait is over; it counts down by itself.
+function showRateLimit(l) {
+  let box = document.getElementById("ratebanner");
+  if (!box) { box = h("div", { id: "ratebanner" }); document.body.prepend(box); }
+  const draw = () => {
+    if (Date.now() >= l.until) { clearInterval(box._t); box.remove(); return; }
+    box.replaceChildren(rateCard(l));
+  };
+  clearInterval(box._t); draw(); box._t = setInterval(draw, 1000);
+}
+// Shown when the server answers AI_RATE_LIMITED. "vpn" = this connection looks like a VPN or shared address, so its AI budget is smaller.
+function rateCard(l) {
+  const left = Math.max(1, Math.ceil((l.until - Date.now()) / 1000)), vpn = l.tier === "vpn";
+  const why = { listed: "This address belongs to a known VPN or proxy range.", shared: "Several accounts are using this address at once.", hopping: "This account switched between several addresses." }[l.reason];
+  const what = { burst: "You are clicking or loading faster than the site allows.", probing: "Many pages or items that do not exist were requested in a row." }[l.reason] || (l.ai ? "You are sending messages quickly." : "");
+  const title = vpn ? "Slower pace on this connection" : l.reason === "probing" ? "Too many requests for pages that do not exist" : l.reason === "burst" ? "Slow down: too many clicks" : "Give the team a moment";
+  if (l.auth) return h("div", { class: "ratecard", role: "status", "aria-live": "polite" }, h("div", { class: "rc-ring", style: `--p:${Math.min(100, Math.round(100 * left / l.total))}` }, h("b", {}, left + "s")),
+    h("div", {}, h("h3", {}, "Too many attempts"), h("p", {}, `For your safety, sign-in, sign-up and password reset are paused. You can try again in ${left} seconds.`)));
+  return h("div", { class: "ratecard" + (vpn ? " vpn" : ""), role: "status", "aria-live": "polite" },
+    h("div", { class: "rc-ring", style: `--p:${Math.min(100, Math.round(100 * left / l.total))}` }, h("b", {}, left + "s")),
+    h("div", {}, h("h4", {}, title),
+      h("p", {}, [vpn ? why : "", what, vpn ? "Connections like this get a smaller limit. Turn the VPN off for the normal pace." : "", `You can carry on in ${left} seconds. Your game is saved.`].filter(Boolean).join(" "))));
+}
 async function sendChat(text, ch = "team") {
   const t = String(text || "").trim();
   if (!t || !run || run.sending || (run.chatBusy && Date.now() < run.chatBusy.until)) return;
@@ -1479,7 +1684,8 @@ async function sendChat(text, ch = "team") {
     const r = await api(`/api/v1/runs/${run.id}/chat`, "POST", { text: t, channel: ch });
     run.chatBusy = r.to.length ? { left: r.to.length, until: Date.now() + 45000 } : null;
     if (run.tut) run.tut.typed = true;
-  } catch (e) { toast("bad", e.status === 429 ? "Slow down a little: give the team a minute." : "That message did not send."); run.chatDraft.text = t; }
+  } catch (e) {
+    toast("bad", e.code === "AI_RATE_LIMITED" || e.code === "RATE_LIMITED" ? "Slow down a little." : e.status === 429 ? "Slow down a little: give the team a minute." : "That message did not send."); run.chatDraft.text = t; }
   run.sending = false;
   run.sig = null; poll();
 }
@@ -2304,32 +2510,115 @@ function xDebrief(x) {
 }
 
 // ------------------------------------------------------------ instructor
-async function instructorScreen(tab = "cohort") {
-  const tabs = h("div", { class: "admintabs", role: "tablist", "aria-label": "Admin sections" },
-    [["cohort", "Cohort"], ["sim", "Simulation"], ["engines", "Engines"]].map(([id, label]) => h("button", { role: "tab", class: tab === id ? "on" : "", "aria-selected": String(tab === id), onclick: () => instructorScreen(id) }, label)));
-  if (tab === "sim") return mount(h("section", { class: "card wide admin" }, tabs, simulationTab({ h, api, toast })));
-  if (tab === "engines") return mount(h("section", { class: "card wide admin" }, tabs, enginesTab({ h, api, toast })));
-  const list = h("div", {});
-  mount(h("section", { class: "card admin" }, tabs, h("h2", {}, "Your cohort"), list));
+// ------------------------------------------------------------ instructor: classes, codes, progress
+const copyText = async (text, what = "Copied") => { try { await navigator.clipboard.writeText(text); toast("good", what); } catch (_) { toast("warn", "Copy it by hand: " + text); } };
+const statusLabel = { "not started": "Not started", playing: "Playing", win: "Finished: won", lose_morale: "Ended: team morale", "win_sprint": "Finished" };
+const nice = (s) => statusLabel[s] || String(s).replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+const tile = (n, l, cls = "") => h("div", { class: "itile " + cls }, h("b", {}, String(n)), h("small", {}, l));
+
+const instructorTabs = () => null;   // the Engines page moved to the head admin (/engines/)
+
+async function instructorScreen(tab = "classes") {
+  const list = h("div", { class: "classgrid" });
+  mount(h("section", { class: "card wide admin idash" }, instructorTabs("classes"),
+    h("div", { class: "ihead" }, h("div", {}, h("h2", {}, "Your classes"), h("p", { class: "muted" }, "Make a class, give its code to your students, and watch them play.")),
+      h("button", { class: "primary", onclick: () => newClassForm(list) }, "+ New class")), list));
   try {
-    const r = await api(`/api/v1/instructor/cohorts/${me.cohort_id}/runs`);
-    list.replaceChildren(h("table", {}, h("tr", {}, ["Student", "Status", "Ending", "Process", "Gain", ""].map((x) => h("th", {}, x))),
-      r.runs.map((x) => h("tr", {}, h("td", {}, x.student), h("td", {}, x.status), h("td", {}, x.ending || ""), h("td", {}, x.process_score), h("td", {}, x.gain == null ? "" : x.gain.toFixed(2)),
-        h("td", {}, h("button", { onclick: () => transcript(x.run_id) }, "Transcript"))))));
+    const r = await api("/api/v1/instructor/classes");
+    list.replaceChildren(...r.classes.map(classCard), ...(r.classes.length ? [] : [h("p", { class: "muted" }, "No classes yet. Press “New class” to make one.")]));
   } catch (e) { list.replaceChildren(h("div", { class: "err" }, e.message)); }
 }
 
-async function transcript(id) {
+function classCard(c) {
+  return h("article", { class: "classcard" + (c.active ? "" : " closed") },
+    h("div", { class: "cc-top" }, h("h3", {}, c.name), h("span", { class: "badge-pill " + (c.active ? "on" : "off") }, c.active ? "Open" : "Closed")),
+    h("div", { class: "codechip", title: "The class code" }, h("small", {}, "Class code"), h("code", {}, c.code),
+      h("button", { class: "mini", "aria-label": "Copy the class code", onclick: () => copyText(c.code, "Class code copied") }, "Copy")),
+    h("div", { class: "cc-stats" }, tile(c.students, "students"), tile(c.started, "started"), tile(c.completed, "finished")),
+    h("button", { onclick: () => classScreen(c.id) }, "Open class"));
+}
+
+function newClassForm(list) {
+  if (list.querySelector(".newclass")) return;
+  const name = h("input", { type: "text", maxlength: "60", placeholder: "For example: Section A, Spring", "aria-label": "Class name" });
+  const code = h("input", { type: "text", maxlength: "20", placeholder: "Leave empty to generate one", "aria-label": "Class code (optional)", autocapitalize: "characters" });
+  const err = h("div", { class: "err", role: "alert" });
+  const form = h("form", { class: "classcard newclass", onsubmit: async (e) => {
+    e.preventDefault(); err.textContent = "";
+    if (!name.value.trim()) { err.textContent = "Give the class a name."; return; }
+    try { const c = await api("/api/v1/instructor/classes", "POST", { name: name.value.trim(), code: code.value.trim() || undefined }); toast("good", "Class created: " + c.code); classScreen(c.id); }
+    catch (x) { err.textContent = x.message; }
+  } },
+    h("h3", {}, "New class"), h("label", {}, "Class name"), name,
+    h("label", {}, "Class code ", h("span", { class: "muted" }, "(4 to 20 letters, digits or dashes; students type it, not case sensitive)")), code, err,
+    h("div", { class: "row" }, h("button", { class: "primary", type: "submit" }, "Create class"), h("button", { type: "button", onclick: () => form.remove() }, "Cancel")));
+  list.prepend(form);
+  name.focus();
+}
+
+async function classScreen(id) {
+  const body = h("div", {});
+  mount(h("section", { class: "card wide admin idash" }, instructorTabs("classes"), h("button", { class: "link", onclick: () => instructorScreen() }, "← All classes"), body));
+  const draw = async () => {
+    let c;
+    try { c = await api(`/api/v1/instructor/classes/${id}`); } catch (e) { body.replaceChildren(h("div", { class: "err" }, e.message)); return; }
+    const act = async (patch, ok) => { try { await api(`/api/v1/instructor/classes/${id}`, "PATCH", patch); if (ok) toast("good", ok); draw(); } catch (e) { toast("bad", e.message); } };
+    body.replaceChildren(
+      h("div", { class: "ihead" }, h("div", {}, h("h2", {}, c.name), h("p", { class: "muted" }, c.active ? "Open: students can join with the code." : "Closed: nobody new can join with the code. Current students stay.")),
+        h("div", { class: "row" }, h("button", { onclick: () => { const n = prompt("New class name", c.name); if (n && n.trim()) act({ name: n.trim() }, "Renamed"); } }, "Rename"),
+          h("button", { onclick: () => act({ active: !c.active }, c.active ? "Class closed" : "Class opened") }, c.active ? "Close the class" : "Open the class"))),
+      h("section", { class: "joinbox" },
+        h("div", { class: "codebig" }, h("small", {}, "Class code"), h("code", {}, c.code)),
+        h("div", { class: "joinhow" }, h("b", {}, "How students join"),
+          h("p", {}, "Give them this code. In the game they press “Class” and type it once, or they type it when they register. After that they are in your class automatically, and the game never asks again."),
+          h("div", { class: "row" }, h("button", { class: "primary", onclick: () => copyText(c.code, "Class code copied") }, "Copy code"),
+            h("button", { onclick: () => { const n = prompt("Type your own class code (4 to 20 letters, digits or dashes)", c.code); if (n && n.trim()) act({ code: n.trim() }, "Code changed"); } }, "Change code"),
+            h("button", { onclick: () => { if (confirm("Make a new code? The old one stops working for new students. Students already in the class stay.")) act({ regenerate: true }, "New code made"); } }, "Generate new code")))),
+      h("div", { class: "istats" }, tile(c.students, "students"), tile(c.started, "started playing"), tile(c.completed, "finished a project"), tile(c.avg_process == null ? "–" : c.avg_process, "average process score")),
+      h("div", { class: "ihead" }, h("h3", {}, "Students"), c.students ? h("a", { class: "button-link", href: `/api/v1/instructor/classes/${id}/export.csv`, download: `class-${c.code}.csv` }, "Download progress (CSV)") : null),
+      c.roster.length ? h("div", { class: "tablewrap" }, h("table", { class: "roster" },
+        h("thead", {}, h("tr", {}, ["Student", "Progress", "Sprint", "Projects won", "Process score", "Rating", ""].map((x) => h("th", {}, x)))),
+        h("tbody", {}, c.roster.map((r) => h("tr", {}, h("td", {}, r.name, r.locked ? h("span", { class: "badge-pill st-locked", title: "Locked by the head admin: this student cannot log in" }, "Locked") : null),
+          h("td", {}, h("span", { class: "badge-pill st-" + String(r.status).replace(/\W+/g, "-") }, nice(r.status))),
+          h("td", {}, r.sprint ? "Sprint " + r.sprint : "–"), h("td", {}, String(r.wins)), h("td", {}, r.process_score == null ? "–" : r.process_score), h("td", {}, r.rating == null ? "–" : r.rating),
+          h("td", { class: "ractions" }, r.last_run_id ? h("button", { class: "mini", onclick: () => transcript(r.last_run_id, id) }, "Transcript") : null,
+            h("button", { class: "mini danger", onclick: async () => { if (!confirm(`Remove ${r.name} from this class? Their account and progress stay; they can join again with the code.`)) return; try { await api(`/api/v1/instructor/classes/${id}/students/${r.id}`, "DELETE"); toast("good", "Removed"); draw(); } catch (e) { toast("bad", e.message); } } }, "Remove")))))))
+        : h("div", { class: "emptyroster" }, h("b", {}, "Nobody has joined yet."), h("p", { class: "muted" }, "Share the code above. Students appear here the moment they join.")));
+  };
+  draw();
+}
+
+async function transcript(id, classId) {
   const t = await api(`/api/v1/instructor/runs/${id}/transcript`);
-  mount(h("section", { class: "card" }, h("button", { onclick: instructorScreen }, "Back"), h("h2", {}, "Transcript: " + t.student),
+  mount(h("section", { class: "card wide admin idash" }, h("button", { class: "link", onclick: () => (classId ? classScreen(classId) : instructorScreen()) }, "← Back to the class"), h("h2", {}, "Transcript: " + t.student),
     h("h3", {}, "Dialogue"), t.lines.map((l) => h("div", { class: "msg" }, h("b", {}, l.speaker + " [" + l.source + ", " + l.latency_ms + " ms]: "), l.text)),
     h("h3", {}, "Events"), h("pre", { class: "code" }, t.events.map((e) => JSON.stringify(e)).join("\n"))));
 }
 
+// ------------------------------------------------------------ student: join a class once, it stays on the account
+function classScreen_student() {
+  const code = h("input", { type: "text", maxlength: "24", placeholder: "Class code", autocomplete: "off", autocapitalize: "characters", "aria-label": "Class code" });
+  const err = h("div", { class: "err", role: "alert" });
+  const inClass = me.class_name;
+  const join = async (e) => {
+    e.preventDefault(); err.textContent = "";
+    if (!code.value.trim()) { err.textContent = "Type the class code from your instructor."; return; }
+    try { const r = await api("/api/v1/me/class", "POST", { code: code.value.trim() }); me.class_name = r.class.name; toast("good", "You joined " + r.class.name); start(); }
+    catch (x) { err.textContent = x.message; }
+  };
+  mount(h("section", { class: "card narrow" }, h("button", { class: "link", onclick: start }, "← Back to the game"), h("h2", {}, "Your class"),
+    inClass ? h("div", { class: "joined" }, h("p", {}, "You are in ", h("b", {}, inClass), ". Your instructor can see your progress. You will not be asked for the code again."),
+        h("button", { onclick: async () => { if (!confirm("Leave this class? Your instructor will stop seeing your progress.")) return; await api("/api/v1/me/class", "DELETE"); me.class_name = null; classScreen_student(); } }, "Leave class"))
+      : h("form", { onsubmit: join }, h("p", { class: "muted" }, "Playing in a class is optional. If your instructor gave you a class code, type it once: you stay in the class automatically."), code, err,
+        h("div", { class: "row" }, h("button", { class: "primary", type: "submit" }, "Join class"), h("button", { type: "button", onclick: start }, "Not now")))));
+  code.focus();
+}
+
 // Boot: a valid session cookie means the player is still signed in after a refresh.
 (async () => {
+  const link = /^#(verify|reset)=([\w-]+)$/.exec(location.hash);
+  if (link) return linkScreen(link[1], link[2]);
   try {
-    try { csrf = localStorage.getItem("csrf") || ""; } catch (_) { csrf = ""; }
     await api("/api/v1/me");
     if (!csrf) saveCsrf((await api("/api/v1/auth/csrf")).csrf);
     await start();

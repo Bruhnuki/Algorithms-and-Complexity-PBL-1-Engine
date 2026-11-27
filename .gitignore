@@ -11,3 +11,10 @@ __pycache__/
 
 # AI-written content library
 content/generated/
+
+# local secrets (keys, mail login, tokens): never commit
+.secrets/
+
+# demo account with a fixed password and authenticator key, and raw security-scan output: keep local
+tools/make_demo_instructor.*
+docs/owasp-zap-*

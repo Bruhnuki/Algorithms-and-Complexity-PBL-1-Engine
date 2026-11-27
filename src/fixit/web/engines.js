@@ -144,12 +144,41 @@ export function enginesTab({ h, api, toast }) {
     } catch (err) { benchOut.replaceChildren(); toast("bad", err.message); }
   }
 
+  // ---- checklist: feature -> algorithm, each row can be proven live with one button (the same real endpoints the workbenches use)
+  const E1 = "/api/v1/instructor/engines/e1", E2 = "/api/v1/instructor/engines/e2";
+  const ROWS = [
+    ["Teammate memory fits its token budget", "E1: 0/1 knapsack, dynamic programming (exact)", "O(m*R)", "context_chaining.py: select_segments",
+      async () => { const r = await api(E1, "POST", { mode: "exact", n: 120, budget: 3000 }), c = r.compare.chosen; return [c.mode === "exact" && c.of_optimal === 1, `${c.dp_cells.toLocaleString()} DP cells, ${f(c.ms, 2)} ms, ${Math.round(100 * c.of_optimal)}% of optimal`]; }],
+    ["Very long chats still answer fast", "E1: density greedy with a gap bound (auto switches past 2 million cells)", "under 1 ms", "context_chaining.py: select_segments_greedy",
+      async () => { const r = await api(E1, "POST", { mode: "auto", n: 2000, budget: 32000 }), c = r.compare.chosen; return [c.mode === "greedy", `auto chose ${c.mode} for ${r.est_cells.toLocaleString()} cells, ${f(c.ms, 2)} ms, gap bound ${f(c.gap_bound, 3)}`]; }],
+    ["What a teammate may remember depends on the stage", "E1: finite-state stage machine + eligibility map", "O(1)", "context_chaining.py: advance",
+      async () => { await api(E1, "POST", { stage: "BUILD", advance_to: "STANDUP", n: 20 }); let refused = false; try { await api(E1, "POST", { stage: "PLANNING", advance_to: "REVIEW", n: 20 }); } catch (e) { refused = e.code === "ILLEGAL_TRANSITION"; } return [refused, "Build to Standup allowed; Planning to Review refused"]; }],
+    ["Did the team learn?", "E2: normalized gain (Hake gain, Marx and Cummings loss)", "O(N)", "learning_gain.py: normalized_gain",
+      async () => { const s = (await api(E2, "POST", { n: 30, seed: 1 })).summary; return [s.mean_individual_gain != null, `${s.n_students} students, mean gain ${f(s.mean_individual_gain, 3)}, class gain ${f(s.class_gain, 3)}`]; }],
+    ["Is the gain real or luck?", "E2: bootstrap 95% confidence interval (Monte Carlo)", "O(L*N + L log L)", "learning_gain.py: bootstrap_ci",
+      async () => { const s = (await api(E2, "POST", { n: 30, seed: 1, B: 1000 })).summary; return [!!s.ci95, s.ci95 ? `95% interval ${f(s.ci95[0], 3)} to ${f(s.ci95[1], 3)}, effect detected: ${s.effect_detected ? "yes" : "no"}` : "no interval"]; }],
+    ["Process score cannot be gamed by repeating one behaviour", "E2: saturating accumulator", "O(1) per event", "learning_gain.py: ProcessAccumulator",
+      async () => { const p = (await api(E2, "POST", { n: 30, seed: 1 })).process; return [p.saturating <= 100 && p.saturating >= 0, `${p.good_events} good behaviours, saturating score ${f(p.saturating, 1)} (never above 100)`]; }],
+  ];
+  const checkBox = box("engout");
+  async function runChecklist() {
+    const rows = ROWS.map((r) => ({ r, res: null }));
+    const draw = () => checkBox.replaceChildren(h("table", { class: "simtable" }, h("thead", {}, h("tr", {}, ["App feature", "Algorithm", "Time", "Code", "Live result"].map((t) => h("th", {}, t)))),
+      h("tbody", {}, rows.map(({ r, res }) => h("tr", { class: res && !res[0] ? "over" : "" }, h("td", {}, r[0]), h("td", {}, r[1]), h("td", {}, r[2]), h("td", {}, h("code", {}, r[3])),
+        h("td", {}, res ? (res[0] ? "PASS: " : "FAIL: ") + res[1] : "waiting..."))))));
+    draw();
+    for (const row of rows) { try { row.res = await row.r[4](); } catch (err) { row.res = [false, err.message]; } draw(); }
+    pollFeed();
+  }
+
   // ---- page
   (async () => {
     try { S.runs = (await api("/api/v1/instructor/engines/runs")).runs; } catch (_) { S.runs = []; }
     drawE1Form(); drawE2Form(); drawFeed();
     root.replaceChildren(
       h("h2", {}, "Algorithm engines"), h("p", { class: "muted" }, "The AlgoCom engines (E1 and E2) run inside this app: E1 chooses what the teammates remember, E2 measures learning. Everything below is computed by the real engine code."),
+      h("h3", {}, "Checklist: app feature to algorithm"), h("p", { class: "muted" }, "Each row is one feature of the game, the algorithm behind it, and a live proof run by the real engine."),
+      h("div", { class: "simrow" }, h("button", { class: "primary", onclick: runChecklist }, "Run the checklist")), checkBox,
       h("h3", {}, "Live engine calls"), feedBox,
       h("h3", {}, "E1 workbench: context window chaining"), e1Form, e1Out,
       h("h3", {}, "E2 workbench: learning gain and process score"), e2Form, e2Out,

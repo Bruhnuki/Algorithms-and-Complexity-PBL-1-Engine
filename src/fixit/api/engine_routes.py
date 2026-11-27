@@ -1,4 +1,4 @@
-"""The AlgoCom engines over HTTP, for the admin Engines tab: the solve endpoint, the live feed of real engine calls, workbenches, benchmark."""
+"""The AlgoCom engines over HTTP, for the head admin's Engines page (staff server only): the solve endpoint, the live feed of real engine calls, workbenches, benchmark."""
 from __future__ import annotations
 
 import math
@@ -57,14 +57,14 @@ def _stat(res: dict, ms: float) -> dict:
             "dp_cells": res.get("dp_cells"), "gap_bound": res.get("abs_gap_bound"), "ms": round(ms, 3)}
 
 
-def register(app, *, instructor, ApiError, DbSession, db_dep, M, get_cached, content):
+def register(app, *, guard, ApiError, DbSession, db_dep, M, get_cached, content):
     def timed(fn, *a, **k):
         t0 = time.perf_counter()
         r = fn(*a, **k)
         return r, (time.perf_counter() - t0) * 1000
 
     @app.post("/api/v1/algorithm/solve")
-    def solve_endpoint(request: dict = Body(...), _=Depends(instructor)):
+    def solve_endpoint(request: dict = Body(...), _=Depends(guard)):
         """The engines' single entry point (pbl_engine/engine/solve.py): `algorithm` is context_chaining or learning_gain."""
         t0 = time.perf_counter()
         out = real.solver.solve(request)
@@ -73,42 +73,38 @@ def register(app, *, instructor, ApiError, DbSession, db_dep, M, get_cached, con
         return JSONResponse(out, status_code=200 if out["status"] == "ok" else HTTP.get(out["error"]["code"], 400))
 
     @app.get("/api/v1/instructor/engines/feed")
-    def feed(since: int = 0, _=Depends(instructor)):
+    def feed(since: int = 0, _=Depends(guard)):
         return real.feed(since)
 
-    def my_runs(db, user):
-        runs = []
-        for co in db.scalars(select(M.Cohort).where(M.Cohort.instructor_id == user.id)):
-            for stu in db.scalars(select(M.User).where(M.User.cohort_id == co.id, M.User.role == "student")):
-                for r in db.scalars(select(M.Run).where(M.Run.user_id == stu.id).order_by(M.Run.id)):
-                    runs.append((stu, r))
-        return runs
+    def all_runs(db):
+        """Every student's runs: the head admin sees all cohorts."""
+        return [(stu, r) for stu in db.scalars(select(M.User).where(M.User.role == "student")) for r in db.scalars(select(M.Run).where(M.Run.user_id == stu.id).order_by(M.Run.id))]
 
     @app.get("/api/v1/instructor/engines/runs")
-    def runs(user=Depends(instructor), db: DbSession = Depends(db_dep)):
+    def runs(_=Depends(guard), db: DbSession = Depends(db_dep)):
         with db:
             out = []
-            for stu, r in my_runs(db, user):
+            for stu, r in all_runs(db):
                 s = get_cached(db, r)["state"]
                 if (s.get("x") or {}).get("tutorial"):
                     continue
                 out.append({"run_id": r.id, "student": stu.display_name, "status": r.status, "log": len(s["process_log"])})
             return {"runs": out}
 
-    def owned(db, user, run_id):
-        for _stu, r in my_runs(db, user):
+    def owned(db, run_id):
+        for _stu, r in all_runs(db):
             if r.id == run_id:
                 return r
-        raise ApiError(403, "FORBIDDEN", "not your cohort")
+        raise ApiError(404, "NOT_FOUND", "no such run")
 
     @app.post("/api/v1/instructor/engines/e1")
-    def e1_workbench(body: E1In, user=Depends(instructor), db: DbSession = Depends(db_dep)):
+    def e1_workbench(body: E1In, _=Depends(guard), db: DbSession = Depends(db_dep)):
         """Run E1 on a synthetic transcript or on a real run's transcript, with the policy you pick, and compare it with the baselines."""
         with db:
             if body.source == "run":
                 if body.run_id is None:
                     raise ApiError(422, "VALIDATION_ERROR", "pick a run")
-                run = owned(db, user, body.run_id)
+                run = owned(db, body.run_id)
                 state = get_cached(db, run)["state"]
                 lines = db.scalars(select(M.TranscriptLine).where(M.TranscriptLine.run_id == run.id).order_by(M.TranscriptLine.id)).all()
                 raw = [{"id": "persona", "text": "Persona and rules for the teammate.", "seq": 0, "pinned": True}, {"id": "dod", "text": DOD_TEXT, "seq": 0, "pinned": True}]
@@ -153,13 +149,13 @@ def register(app, *, instructor, ApiError, DbSession, db_dep, M, get_cached, con
             return {"stage": stage, "budget": body.budget, "est_cells": cells, "compare": compare, "segments": rows[-400:], "total_segments": len(rows)}
 
     @app.post("/api/v1/instructor/engines/e2")
-    def e2_workbench(body: E2In, user=Depends(instructor), db: DbSession = Depends(db_dep)):
+    def e2_workbench(body: E2In, _=Depends(guard), db: DbSession = Depends(db_dep)):
         """Learning gain with a bootstrap interval (synthetic cohort, or the real cohort's first-to-latest run), and the saturating process score on a run's behaviours."""
         with db:
             note = None
             if body.source == "cohort":
                 per: dict = {}
-                for stu, r in my_runs(db, user):
+                for stu, r in all_runs(db):
                     s = get_cached(db, r)["state"]
                     if r.status == "ended" and not (s.get("x") or {}).get("tutorial"):
                         per.setdefault(stu.id, []).append(e2.process_score(s["process_log"], content.balance["process_score"]))
@@ -182,7 +178,7 @@ def register(app, *, instructor, ApiError, DbSession, db_dep, M, get_cached, con
             out = {"summary": summary, "gains": gains, "students": students[:200], "note": note, "source": body.source}
             log = None
             if body.run_id is not None:
-                log = get_cached(db, owned(db, user, body.run_id))["state"]["process_log"]
+                log = get_cached(db, owned(db, body.run_id))["state"]["process_log"]
             elif body.source == "synthetic":
                 keys = list(e2.CATEGORIES) + ["dod_skipped"]
                 rng = random.Random(body.seed)
@@ -196,7 +192,7 @@ def register(app, *, instructor, ApiError, DbSession, db_dep, M, get_cached, con
             return out
 
     @app.post("/api/v1/instructor/engines/benchmark")
-    def benchmark(_=Depends(instructor)):
+    def benchmark(_=Depends(guard)):
         """The engines' own measurements (from pbl_engine/benchmark.py), taken here on this machine: DP scaling, policy, bootstrap, accumulator."""
         rng = random.Random(0)
         mk = lambda n: [cc.Segment(f"s{i}", rng.randint(20, 300), rng.random(), "BUILD") for i in range(n)]   # noqa: E731

@@ -46,6 +46,11 @@ Start-Process -FilePath "python" -ArgumentList "-m", "ai_server" -WorkingDirecto
 $ai = "http://${ip}:$AiPort"
 $env:FIXIT_HOST = $ip; $env:PORT = "$GamePort"; $env:FIXIT_AI_URL = $ai; $env:FIXIT_CHAT_MODEL = $ChatModel; $env:FIXIT_AI_TOKEN = $token; $env:MODEL_URL = $ai; $env:MODEL_TOKEN = $token
 $env:SESSION_SECRET = $session; $env:INSTRUCTOR_CODE = $instructor
+# The key that encrypts emails and names in fixit.db. ONE file shared by every way of starting the game (this script and tools\start_public.ps1), because they share the
+# same database: two different keys would make one of them unable to read the other's accounts. Back this file up: without it the encrypted data cannot be read.
+$dataKeyFile = Join-Path $root ".secrets\fixit_data_key.txt"; New-Item -ItemType Directory -Force (Split-Path $dataKeyFile) | Out-Null
+if (-not (Test-Path $dataKeyFile)) { python -c "import secrets;print(secrets.token_urlsafe(36), end='')" | Set-Content -Path $dataKeyFile -NoNewline }
+$env:FIXIT_DATA_KEY = (Get-Content $dataKeyFile -Raw).Trim()
 if ($Debug) { $env:FIXIT_DEBUG = "1" } else { Remove-Item Env:FIXIT_DEBUG -ErrorAction SilentlyContinue }
 Start-Process -FilePath "python" -ArgumentList "run_dev.py" -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput (Join-Path $dir "game.log") -RedirectStandardError (Join-Path $dir "game.err.log")
 

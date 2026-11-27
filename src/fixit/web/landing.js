@@ -11,7 +11,7 @@ document.querySelectorAll(".reveal").forEach((el) => io.observe(el));
 
 // rotating "Today you will ..." line
 const swap = document.getElementById("swap");
-const lines = ["fix a bug", "calm a developer", "dodge a hacker", "survive Friday", "bluff a standup", "watch a video to hide"];
+const lines = ["fix a bug", "calm a developer", "survive Friday", "bluff a standup", "watch a video to hide"];
 let i = 0;
 if (swap && !REDUCED) setInterval(() => {
   i = (i + 1) % lines.length;

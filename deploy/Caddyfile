@@ -1,0 +1,14 @@
+# Public HTTPS for the game. Caddy gets and renews the Let's Encrypt certificate by itself (needs ports 80 and 443 open to this PC).
+# Run:  caddy run --config deploy\Caddyfile        (the game must already be running: tools\start_public.ps1)
+fixwithscrum.xrnozy.me {
+	encode zstd gzip
+	request_body {
+		max_size 1MB
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	# Caddy replaces any X-Forwarded-For a visitor sends, and the game trusts only this PC's proxy, so per-IP limits see the real address.
+	reverse_proxy 127.0.0.1:8100
+}

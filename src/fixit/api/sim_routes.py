@@ -1,4 +1,4 @@
-"""Instructor-only routes for the Modeling and Simulation demo: presets, jobs (batch experiments and the live run), controls, CSV export."""
+"""Routes for the Modeling and Simulation demo (its own page, /sim/, no login: every call is rate limited per address): presets, jobs (batch experiments and the live run), controls, CSV export."""
 from __future__ import annotations
 
 from fastapi import Depends
@@ -36,31 +36,31 @@ PRESETS = [
 ]
 
 
-def register(app, *, instructor, ApiError, content, hasher, ai_provider):
+def register(app, *, guard, heavy, ApiError, content, hasher, ai_provider):
     jobs = SimJobs()
     app.state.sim_jobs = jobs
 
     def bad(e: Exception):
         raise ApiError(422, "BAD_SIMULATION_REQUEST", str(e)) from e
 
-    @app.get("/api/v1/instructor/sim/presets")
-    def presets(_=Depends(instructor)):
+    @app.get("/api/v1/sim/presets")
+    def presets(_=Depends(guard)):
         return {"presets": PRESETS, "defaults": SimParams().to_dict(), "paper_dists": {k: list(v) for k, v in PAPER_DISTS.items()}, "kinds": list(KINDS)}
 
-    @app.get("/api/v1/instructor/sim/reference")
-    def ref(_=Depends(instructor)):
+    @app.get("/api/v1/sim/reference")
+    def ref(_=Depends(guard)):
         return {"exp2": {str(k): dict(zip(reference.EXP2_COLUMNS, v)) for k, v in reference.EXP2.items()}, "table1": reference.TABLE1,
                 "table3": [dict(zip(("name", "llm_slots", "sandbox_workers", "units", "M11_abandon_pct", "M2_session_min", "M3_throughput_per_h", "M4_llm_util_pct", "budgeted_context"), r))
                            for r in reference.TABLE3], "thresholds": reference.THRESHOLDS, "break_point": reference.BREAK_POINT_PER_H,
                 "saturation": reference.ANALYTIC_SATURATION_PER_H}
 
-    @app.post("/api/v1/instructor/sim/calibrate")
-    def calibrate(_=Depends(instructor)):
+    @app.post("/api/v1/sim/calibrate")
+    def calibrate(_=Depends(heavy)):
         """Time this deployment's real authentication, interpreter and AI server (a few seconds)."""
         return measure_deployment(content, hasher, ai_provider())
 
-    @app.post("/api/v1/instructor/sim/jobs", status_code=201)
-    def start(body: JobIn, _=Depends(instructor)):
+    @app.post("/api/v1/sim/jobs", status_code=201)
+    def start(body: JobIn, _=Depends(heavy)):
         try:
             job = jobs.start(body.kind, body.params, {"reps": body.reps, "rates": body.rates, "rate": body.rate, "speed": body.speed})
         except OverflowError as e:
@@ -69,8 +69,8 @@ def register(app, *, instructor, ApiError, content, hasher, ai_provider):
             bad(e)
         return job.view(full=False)
 
-    @app.get("/api/v1/instructor/sim/jobs")
-    def listing(_=Depends(instructor)):
+    @app.get("/api/v1/sim/jobs")
+    def listing(_=Depends(guard)):
         return {"jobs": [j.view(full=False) for j in sorted(jobs.jobs.values(), key=lambda j: -j.created)]}
 
     def find(job_id: str):
@@ -79,12 +79,12 @@ def register(app, *, instructor, ApiError, content, hasher, ai_provider):
             raise ApiError(404, "NOT_FOUND", "no such simulation")
         return job
 
-    @app.get("/api/v1/instructor/sim/jobs/{job_id}")
-    def show(job_id: str, _=Depends(instructor)):
+    @app.get("/api/v1/sim/jobs/{job_id}")
+    def show(job_id: str, _=Depends(guard)):
         return find(job_id).view()
 
-    @app.post("/api/v1/instructor/sim/jobs/{job_id}/control")
-    def control(job_id: str, body: ControlIn, _=Depends(instructor)):
+    @app.post("/api/v1/sim/jobs/{job_id}/control")
+    def control(job_id: str, body: ControlIn, _=Depends(guard)):
         job = find(job_id)
         try:
             jobs.control(job, body.action, body.speed, body.changes)
@@ -92,6 +92,6 @@ def register(app, *, instructor, ApiError, content, hasher, ai_provider):
             bad(e)
         return job.view()
 
-    @app.get("/api/v1/instructor/sim/jobs/{job_id}/export.csv")
-    def export(job_id: str, _=Depends(instructor)):
+    @app.get("/api/v1/sim/jobs/{job_id}/export.csv")
+    def export(job_id: str, _=Depends(guard)):
         return PlainTextResponse(to_csv(find(job_id)), media_type="text/csv", headers={"Content-Disposition": f"attachment; filename=simulation-{job_id}.csv"})

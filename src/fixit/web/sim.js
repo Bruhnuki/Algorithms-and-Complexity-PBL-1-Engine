@@ -72,19 +72,19 @@ export function simulationTab({ h, api, toast }) {
     if (state.busy) return;
     state.busy = true;
     try {
-      const j = await api("/api/v1/instructor/sim/jobs", "POST", { kind, params: resolve(), ...extra });
+      const j = await api("/api/v1/sim/jobs", "POST", { kind, params: resolve(), ...extra });
       jobId = j.id; last = null; poll(true);
     } catch (e) { toast("bad", e.message); }
     state.busy = false;
   }
   async function control(action, extra = {}) {
-    try { last = await api(`/api/v1/instructor/sim/jobs/${jobId}/control`, "POST", { action, ...extra }); render(); } catch (e) { toast("bad", e.message); }
+    try { last = await api(`/api/v1/sim/jobs/${jobId}/control`, "POST", { action, ...extra }); render(); } catch (e) { toast("bad", e.message); }
   }
   function poll(first) {
     clearInterval(timer);
     const tick = async () => {
       if (!root.isConnected) return clearInterval(timer);
-      try { last = await api(`/api/v1/instructor/sim/jobs/${jobId}`); } catch (e) { clearInterval(timer); return; }
+      try { last = await api(`/api/v1/sim/jobs/${jobId}`); } catch (e) { clearInterval(timer); return; }
       render();
       if (!["queued", "running"].includes(last.status)) clearInterval(timer);
     };
@@ -107,7 +107,7 @@ export function simulationTab({ h, api, toast }) {
 
   async function measure() {
     toast("info", "Timing this deployment's login, interpreter and AI server...");
-    try { presets.deployment = await api("/api/v1/instructor/sim/calibrate", "POST", {}); setPreset({ ...presets.deployment, params: { ...presets.deployment.params } }); cfg._preset = "deployment"; draw();
+    try { presets.deployment = await api("/api/v1/sim/calibrate", "POST", {}); setPreset({ ...presets.deployment, params: { ...presets.deployment.params } }); cfg._preset = "deployment"; draw();
       toast("good", presets.deployment.note); } catch (e) { toast("bad", e.message); }
   }
 
@@ -227,7 +227,7 @@ export function simulationTab({ h, api, toast }) {
     if (j.kind === "live") parts.push(liveView(j));
     if (j.result && j.kind !== "live") parts.push(resultView(j));
     if (j.status === "done" && j.kind === "live" || j.status === "cancelled" && j.kind === "live") parts.push(h("div", {}, h("h3", {}, "Final metrics of this live run"), j.result ? metricTable(j.result.metrics) : null));
-    if (j.result || j.series?.length) parts.push(h("p", {}, h("a", { class: "button-link", href: `/api/v1/instructor/sim/jobs/${j.id}/export.csv`, download: `simulation-${j.id}.csv` }, "Download CSV")));
+    if (j.result || j.series?.length) parts.push(h("p", {}, h("a", { class: "button-link", href: `/api/v1/sim/jobs/${j.id}/export.csv`, download: `simulation-${j.id}.csv` }, "Download CSV")));
     box.replaceChildren(...parts.filter(Boolean));
     fillBars(box);
     window.scrollTo(0, keepScroll);
@@ -242,8 +242,8 @@ export function simulationTab({ h, api, toast }) {
 
   (async () => {
     try {
-      presets = await api("/api/v1/instructor/sim/presets");
-      reference = await api("/api/v1/instructor/sim/reference");
+      presets = await api("/api/v1/sim/presets");
+      reference = await api("/api/v1/sim/reference");
       setPreset(presets.presets[0]);
     } catch (e) { root.replaceChildren(h("div", { class: "err" }, e.message)); }
   })();

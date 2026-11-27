@@ -12,7 +12,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "src"))
 sys.path.insert(0, os.path.dirname(__file__))
 import uvicorn  # noqa: E402
 
-os.environ.setdefault("INSTRUCTOR_CODE", "dev-instructor")
+if os.environ.get("FIXIT_PUBLIC") != "1":   # a public server has no fixed instructor code: instructors come in through the head admin's invites
+    os.environ.setdefault("INSTRUCTOR_CODE", "dev-instructor")
 
 
 def listen_address() -> str:
@@ -30,4 +31,4 @@ def listen_address() -> str:
 if __name__ == "__main__":
     host, port = listen_address(), int(os.environ.get("PORT", "8000"))
     print(f"Game server on http://{host}:{port}", flush=True)
-    uvicorn.run("fixit.api.app:app_from_env", factory=True, host=host, port=port)
+    uvicorn.run("fixit.api.app:app_from_env", factory=True, host=host, port=port, server_header=False)   # do not announce the server software (ASVS 14.3.3)

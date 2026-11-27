@@ -1,0 +1,19 @@
+# Outgoing mail for Fix it with Scrum (verification and password-reset emails).
+#
+# 1. Copy this file to   %LOCALAPPDATA%\fixit_mail.txt   (outside the project, so it is never committed)
+# 2. Fill in your own details. The values below are placeholders, not working credentials.
+# 3. Restart tools\start_public.ps1. It prints "Mail: sending through ..." when the file is read.
+#
+# Example for a Gmail account that has 2-step verification on and an "App password"
+# (Google Account > Security > App passwords). Use a dedicated account for the pilot, not a personal one.
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USER=your.pilot.account@gmail.com
+SMTP_PASS=paste-the-app-password-here
+SMTP_FROM=your.pilot.account@gmail.com
+
+# The address students see inside the emailed links (no trailing slash).
+FIXIT_BASE_URL=https://fixwithscrum.xrnozy.me
+
+# Leave this out for a real mail server. 0 is only for a relay running on this same PC.
+# SMTP_STARTTLS=0

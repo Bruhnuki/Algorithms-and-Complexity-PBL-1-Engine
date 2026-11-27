@@ -153,65 +153,63 @@ def admin(tmp_path):
 def wait(c, job_id, timeout=60):
     end = time.time() + timeout
     while time.time() < end:
-        j = c.get(f"/api/v1/instructor/sim/jobs/{job_id}").json()
+        j = c.get(f"/api/v1/sim/jobs/{job_id}").json()
         if j["status"] not in ("queued", "running"):
             return j
         time.sleep(0.1)
     raise AssertionError("job did not finish")
 
 
-def test_SIM12_only_instructors_may_use_the_simulation(admin):
+def test_SIM12_the_simulation_page_needs_no_login_but_is_rate_limited(admin):
     c, env = admin
-    student = env.signup("stu@x.co")
-    for method, path in (("get", "/api/v1/instructor/sim/presets"), ("post", "/api/v1/instructor/sim/jobs"), ("get", "/api/v1/instructor/sim/jobs"),
-                         ("post", "/api/v1/instructor/sim/calibrate"), ("get", "/api/v1/instructor/sim/reference")):
-        r = getattr(student, method)(path, **({"json": {"kind": "baseline"}} if method == "post" else {}))
-        assert r.status_code == 403, path
-        assert getattr(env.client(), method)(path).status_code in (401, 403, 405, 422)
-    assert c.get("/api/v1/instructor/sim/presets").json()["presets"][0]["id"] == "paper"
+    anon = env.client()
+    assert anon.get("/api/v1/sim/presets").json()["presets"][0]["id"] == "paper"
+    assert anon.get("/api/v1/sim/reference").status_code == 200
+    codes = [anon.post("/api/v1/sim/calibrate").status_code for _ in range(10)]
+    assert codes[0] == 200 and 429 in codes            # heavy calls are limited per address: the page is open to anyone
 
 
 def test_SIM13_an_admin_runs_a_baseline_experiment_and_exports_it(admin):
     c, _ = admin
-    r = c.post("/api/v1/instructor/sim/jobs", json={"kind": "baseline", "reps": 3})
+    r = c.post("/api/v1/sim/jobs", json={"kind": "baseline", "reps": 3})
     assert r.status_code == 201
     j = wait(c, r.json()["id"])
     assert j["status"] == "done" and j["result"]["mean"]["M11_abandon_pct"] == 0 and j["progress"] == {"done": 3, "total": 3}
-    csv = c.get(f"/api/v1/instructor/sim/jobs/{j['id']}/export.csv")
+    csv = c.get(f"/api/v1/sim/jobs/{j['id']}/export.csv")
     assert csv.status_code == 200 and csv.text.splitlines()[0].startswith("M1_turn_response_s")
-    assert c.get("/api/v1/instructor/sim/jobs/nope").status_code == 404
-    bad = c.post("/api/v1/instructor/sim/jobs", json={"kind": "baseline", "params": {"llm_slots": 0}})
-    assert bad.status_code == 422 and c.post("/api/v1/instructor/sim/jobs", json={"kind": "mystery"}).status_code == 422
+    assert c.get("/api/v1/sim/jobs/nope").status_code == 404
+    bad = c.post("/api/v1/sim/jobs", json={"kind": "baseline", "params": {"llm_slots": 0}})
+    assert bad.status_code == 422 and c.post("/api/v1/sim/jobs", json={"kind": "mystery"}).status_code == 422
 
 
 def test_SIM14_the_live_run_can_be_watched_changed_paused_and_stopped(admin):
     c, _ = admin
-    r = c.post("/api/v1/instructor/sim/jobs", json={"kind": "live", "params": {"user_arrival_rate": 60, "run_seconds": 40000, "warmup_seconds": 0}, "speed": 3600}).json()
+    r = c.post("/api/v1/sim/jobs", json={"kind": "live", "params": {"user_arrival_rate": 60, "run_seconds": 40000, "warmup_seconds": 0}, "speed": 3600}).json()
     time.sleep(0.8)
-    j = c.get(f"/api/v1/instructor/sim/jobs/{r['id']}").json()
+    j = c.get(f"/api/v1/sim/jobs/{r['id']}").json()
     assert j["status"] == "running" and j["live"]["t"] > 0 and set(j["live"]["pools"]) == {"auth", "llm", "sandbox"} and j["speed"] == 3600
-    ok = c.post(f"/api/v1/instructor/sim/jobs/{r['id']}/control", json={"action": "apply", "changes": {"llm_slots": 8, "sandbox_workers": 2}})
+    ok = c.post(f"/api/v1/sim/jobs/{r['id']}/control", json={"action": "apply", "changes": {"llm_slots": 8, "sandbox_workers": 2}})
     assert ok.status_code == 200
-    assert c.post(f"/api/v1/instructor/sim/jobs/{r['id']}/control", json={"action": "apply", "changes": {"llm_slots": 0}}).status_code == 422
+    assert c.post(f"/api/v1/sim/jobs/{r['id']}/control", json={"action": "apply", "changes": {"llm_slots": 0}}).status_code == 422
     time.sleep(0.5)
-    j = c.get(f"/api/v1/instructor/sim/jobs/{r['id']}").json()
+    j = c.get(f"/api/v1/sim/jobs/{r['id']}").json()
     assert j["live"]["pools"]["llm"]["capacity"] == 8 and j["applied"][0]["changes"]["llm_slots"] == 8
-    c.post(f"/api/v1/instructor/sim/jobs/{r['id']}/control", json={"action": "pause"})
-    t1 = c.get(f"/api/v1/instructor/sim/jobs/{r['id']}").json()["live"]["t"]
+    c.post(f"/api/v1/sim/jobs/{r['id']}/control", json={"action": "pause"})
+    t1 = c.get(f"/api/v1/sim/jobs/{r['id']}").json()["live"]["t"]
     time.sleep(0.4)
-    assert c.get(f"/api/v1/instructor/sim/jobs/{r['id']}").json()["live"]["t"] == t1
-    c.post(f"/api/v1/instructor/sim/jobs/{r['id']}/control", json={"action": "cancel"})
+    assert c.get(f"/api/v1/sim/jobs/{r['id']}").json()["live"]["t"] == t1
+    c.post(f"/api/v1/sim/jobs/{r['id']}/control", json={"action": "cancel"})
     done = wait(c, r["id"])
     assert done["status"] == "cancelled" and done["result"]["metrics"]["arrived"] > 0
-    assert c.post(f"/api/v1/instructor/sim/jobs/{r['id']}/control", json={"action": "pause"}).status_code == 422     # no longer running
+    assert c.post(f"/api/v1/sim/jobs/{r['id']}/control", json={"action": "pause"}).status_code == 422     # no longer running
 
 
 def test_SIM15_this_deployment_can_be_measured(admin):
     c, _ = admin
-    r = c.post("/api/v1/instructor/sim/calibrate").json()
+    r = c.post("/api/v1/sim/calibrate").json()
     assert r["id"] == "deployment" and r["measured"]["auth_verify_ms"]["median"] > 0 and r["measured"]["sandbox_run_ms"]["samples"] == 40
     assert r["params"]["dists"]["login_auth"][0] > 0 and "llm" in r["kept_from_paper"]       # no AI server in this test: the paper's LLM time stays
-    run = c.post("/api/v1/instructor/sim/jobs", json={"kind": "baseline", "reps": 2, "params": r["params"]}).json()
+    run = c.post("/api/v1/sim/jobs", json={"kind": "baseline", "reps": 2, "params": r["params"]}).json()
     assert wait(c, run["id"])["status"] == "done"
 
 
@@ -221,3 +219,15 @@ def test_QA2_arrival_rates_in_a_stress_sweep_must_be_positive_and_sane():
     for bad in ([0], [-5], [5, 0], [5000], ["x"], [True]):
         with pytest.raises(ValueError):
             jobs.start("stress", {}, {"rates": bad})
+
+
+def test_SIM14_the_simulation_lab_is_part_of_the_staff_server_and_needs_the_admin_key(tmp_path):
+    from fastapi.testclient import TestClient
+    from fixit.api.app import Settings, create_app
+    from fixit.rules import content as content_mod
+    mk = lambda surface: TestClient(create_app(str(tmp_path / f"{surface}.db"), content_mod.load(), settings=Settings(secret="s" * 40, admin_key="k" * 24, surface=surface)))
+    game, staff = mk("game"), mk("staff")
+    assert game.get("/sim/").status_code == 404 and game.get("/api/v1/sim/presets").status_code == 404   # not on the public server
+    assert staff.get("/sim/").status_code == 200
+    assert staff.get("/api/v1/sim/presets").status_code == 401                                          # no key
+    assert staff.get("/api/v1/sim/presets", headers={"X-Admin-Key": "k" * 24}).status_code == 200

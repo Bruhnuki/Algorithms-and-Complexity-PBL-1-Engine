@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Design: AI rate-limit card</title>
+<style>/* THEME: edit this file to restyle the game. style.css only reads these tokens. */
+:root {
+  /* surface + text */
+  --bg:#FFFFFF; --desk:#E4F1FB; --panel:#FFFFFF; --soft:#F7F7F7; --line:#E5E5E5; --text:#4B4B4B; --muted:#777777;
+
+  /* brand colours: each has a main shade and a darker "lift" shade used for the 3D button edge */
+  --green:#58CC02;  --green-d:#58A700;  --green-soft:#D7FFB8;
+  --blue:#1CB0F6;   --blue-d:#1899D6;   --blue-soft:#DDF4FF;
+  --red:#FF4B4B;    --red-d:#EA2B2B;    --red-soft:#FFDFE0;
+  --yellow:#FFC800; --yellow-d:#E5B400; --yellow-soft:#FFF5CC;
+  --purple:#CE82FF; --purple-d:#A568CC; --purple-soft:#F3E3FF;
+  --orange:#FF9600; --orange-d:#E08600;
+
+  /* app header colours (white text sits on these) */
+  --app-slack:#8E4DB8; --app-github:#3B4252; --app-play:#3F8A00; --app-shop:#B86A00;
+
+  /* shape */
+  --radius:16px;      /* cards, buttons */
+  --radius-s:12px;    /* inputs, chips */
+  --bw:2px;           /* card outline */
+  --lift:4px;         /* height of the 3D button edge; 0 = flat buttons */
+
+  /* fonts (rounded system fonts; to use Nunito, add .woff2 files in /fonts and an @font-face rule) */
+  --font-head:"Nunito","DIN Round Pro","Varela Round","Arial Rounded MT Bold","Segoe UI",system-ui,sans-serif;
+  --font-body:"Nunito","Segoe UI",system-ui,sans-serif;
+  --font-code:"JetBrains Mono",ui-monospace,Consolas,monospace;
+}
+
+body{font-family:var(--font-body);color:var(--text)} code{font-family:var(--font-code)}
+button { font:800 15px var(--font-head); text-transform:uppercase; letter-spacing:.6px; color:var(--blue-d); background:var(--panel); border:var(--bw) solid var(--line); border-bottom-width:calc(var(--bw) + var(--lift)); border-radius:var(--radius); padding:10px 18px; cursor:pointer; transition:transform .08s, background .12s; }
+button:disabled { color:#AFAFAF; background:var(--line); border-color:var(--line); cursor:not-allowed; }
+input:not([type=radio]):not([type=checkbox]), select { width:100%; padding:12px 14px; font:700 16px var(--font-body); color:var(--text); background:var(--soft); border:var(--bw) solid var(--line); border-radius:var(--radius-s); }
+input:not([type=radio]):not([type=checkbox]):focus, select:focus { border-color:var(--blue); background:var(--panel); outline:none; }
+.chatform { display:flex; gap:10px; margin-top:12px; } .chatform input { flex:1; min-width:0; padding:11px 14px; border:2px solid var(--line, #cfd8e3); border-radius:14px; font:inherit; }
+.chatform input:focus { outline:3px solid #1c8fe8; outline-offset:1px; } .chatform button { white-space:nowrap; }
+/* AI rate-limit card (shown above the message box; the same markup is previewed in docs/design/rate-limit.html) */
+.ratecard { display:flex; gap:14px; align-items:center; margin-top:12px; padding:12px 16px; background:var(--yellow-soft); border:var(--bw) solid var(--yellow-d); border-radius:var(--radius); color:var(--text); }
+.ratecard.vpn { background:var(--purple-soft); border-color:var(--purple-d); }
+.ratecard .rc-ring { flex:none; display:grid; place-items:center; width:56px; height:56px; border-radius:50%; font:900 20px var(--font-head); color:var(--text); background:conic-gradient(var(--orange) calc(var(--p, 0) * 1%), var(--line) 0); position:relative; }
+.ratecard .rc-ring::after { content:""; position:absolute; inset:6px; background:var(--panel); border-radius:50%; z-index:0; } .ratecard .rc-ring b { position:relative; z-index:1; }
+.ratecard.vpn .rc-ring { background:conic-gradient(var(--purple-d) calc(var(--p, 0) * 1%), var(--line) 0); }
+.ratecard h4 { margin:0 0 2px; font:900 16px var(--font-head); } .ratecard p { margin:0; font-size:14px; color:var(--muted); }
+</style>
+<style>body{padding:32px;background:var(--desk)} .sheet{max-width:760px;margin:0 auto;display:grid;gap:26px} h1{margin:0} h3{margin:0 0 6px;font:900 14px var(--font-head);text-transform:uppercase;letter-spacing:.6px;color:var(--muted)} .stage{background:var(--panel);border:var(--bw) solid var(--line);border-radius:var(--radius);padding:16px} table{font-size:14px}</style></head>
+<body><main class="sheet">
+<div><h1>AI rate-limit card</h1><p>Design sheet for the card pinned across the top of every game screen. Same markup and CSS as the game (<code>rateCard()</code> in app.js, <code>.ratecard</code> in style.css). Not a page of the site.</p></div>
+<section><h3>1. Normal pace (typing too fast)</h3><div class="stage">
+<div class="ratecard"><div class="rc-ring" style="--p:60"><b>12s</b></div><div><h4>Give the team a moment</h4><p>You are sending messages quickly. You can write again in 12 seconds.</p></div></div>
+</div></section>
+<section><h3>2. VPN-like connection (smaller AI budget)</h3><div class="stage">
+<div class="ratecard vpn"><div class="rc-ring" style="--p:35"><b>21s</b></div><div><h4>The team is taking it slower on this connection</h4><p>Several accounts are using this address at once. Connections like this get fewer AI messages a minute. Turn the VPN off for the normal pace.</p></div></div>
+</div></section>
+<section><h3>3. The limits</h3><div class="stage"><table>
+<tr><th>Connection</th><th>Per minute</th><th>Per hour</th><th>How it is spotted</th></tr>
+<tr><td>Normal</td><td>15</td><td>300</td><td>default</td></tr>
+<tr><td>VPN-like</td><td>4 (address: 12)</td><td>40</td><td>address in <code>FIXIT_VPN_CIDRS</code>; 4+ accounts on one address in an hour; one account on 3+ addresses in 10 minutes</td></tr></table></div></section>
+</main></body></html>

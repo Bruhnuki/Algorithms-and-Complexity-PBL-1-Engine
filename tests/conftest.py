@@ -84,3 +84,8 @@ def ship(s, content, cid, effect="correct", dod=True, honest=True):
         for b in reducer.DOD:
             s, _ = run(s, content, "toggle_dod", box=b)
     return run(s, content, "push")
+
+
+@pytest.fixture(autouse=True)
+def _no_site_rate_limit(monkeypatch):
+    monkeypatch.setenv("FIXIT_RATE_OFF", "1")   # tests click faster than a person; tests/test_vpn_limit.py turns it back on

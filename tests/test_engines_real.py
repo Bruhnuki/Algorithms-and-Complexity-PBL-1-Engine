@@ -69,7 +69,7 @@ def test_ENG6_the_saturating_process_score_is_bounded_monotone_and_idempotent():
 # ---------------------------------------------------------------- over HTTP
 @pytest.fixture()
 def web(tmp_path):
-    app = create_app(str(tmp_path / "a.db"), content_mod.load(), settings=Settings(instructor_code="x", login_per_minute=100, dialogue_inline=True), seed_fn=lambda: 3)
+    app = create_app(str(tmp_path / "a.db"), content_mod.load(), settings=Settings(instructor_code="x", login_per_minute=100, dialogue_inline=True, admin_key="k"), seed_fn=lambda: 3)
 
     def user(email, role):
         c = TestClient(app, base_url="https://testserver")
@@ -79,7 +79,8 @@ def web(tmp_path):
         assert c.post("/api/v1/auth/register", json=body).status_code == 201
         c.headers["X-CSRF-Token"] = c.post("/api/v1/auth/login", json={"email": email, "password": PW}).json()["csrf"]
         return c
-    return user("prof@x.co", "instructor"), user("stu@x.co", "student")
+    admin = TestClient(app, base_url="https://testserver", headers={"X-Admin-Key": "k"})   # the engines belong to the head admin, not to a game login
+    return admin, user("stu@x.co", "student")
 
 
 SOLVE = {"job_id": "j1", "algorithm": "context_chaining", "input": {"current_stage": "BUILD", "token_budget": 100, "mode": "auto",
@@ -98,7 +99,7 @@ def test_ENG7_solve_endpoint_matches_the_engine_and_maps_errors_to_http_codes(we
     assert bad(input={**SOLVE["input"], "token_budget": 10}).json()["result"]["selected_segment_ids"] == []
     assert bad(input={**SOLVE["input"], "token_budget": 999_999}).status_code == 413
     assert bad(input={"current_stage": "BUILD"}).status_code == 400
-    assert stu.post("/api/v1/algorithm/solve", json=SOLVE).status_code == 403
+    assert stu.post("/api/v1/algorithm/solve", json=SOLVE).status_code == 401
 
 
 def test_ENG8_the_live_feed_shows_real_calls_and_only_instructors_see_it(web):
@@ -108,7 +109,7 @@ def test_ENG8_the_live_feed_shows_real_calls_and_only_instructors_see_it(web):
     prof.post("/api/v1/algorithm/solve", json=SOLVE)
     f = prof.get(f"/api/v1/instructor/engines/feed?since={last}").json()
     assert [c["source"] for c in f["calls"]] == ["game", "api"] and f["summary"]["E1"]["calls"] >= 2 and f["total"] == last + 2
-    assert stu.get("/api/v1/instructor/engines/feed").status_code == 403
+    assert stu.get("/api/v1/instructor/engines/feed").status_code == 401
 
 
 def test_ENG9_the_e1_workbench_compares_exact_greedy_and_recent_on_one_instance(web):
@@ -121,7 +122,7 @@ def test_ENG9_the_e1_workbench_compares_exact_greedy_and_recent_on_one_instance(
     assert c["chosen"]["tokens_used"] <= 2500 and 0 < c["recent"]["of_optimal"] <= 1
     assert real.feed()["calls"][-1]["source"] == "admin"
     assert prof.post("/api/v1/instructor/engines/e1", json={"stage": "PLANNING", "advance_to": "BUILD"}).status_code == 409
-    assert prof.post("/api/v1/instructor/engines/e1", json={"source": "run", "run_id": 999}).status_code == 403
+    assert prof.post("/api/v1/instructor/engines/e1", json={"source": "run", "run_id": 999}).status_code == 404
 
 
 def test_ENG10_the_e2_workbench_runs_the_real_bootstrap_and_the_accumulator(web):
@@ -140,3 +141,17 @@ def test_ENG11_the_benchmark_measures_this_machine(web):
     b = prof.post("/api/v1/instructor/engines/benchmark").json()
     assert [d["n"] for d in b["dp"]] == [100, 200, 400] and all(d["cells"] > 0 and d["ms"] > 0 for d in b["dp"])
     assert b["policy"]["auto_mode"] == "greedy" and b["accumulator"]["events"] == 10000 and len(b["bootstrap"]) == 4
+
+
+def test_ENG_checklist_the_calls_behind_every_checklist_row_succeed(web):
+    prof, _ = web
+    E1, E2 = "/api/v1/instructor/engines/e1", "/api/v1/instructor/engines/e2"
+    c = prof.post(E1, json={"mode": "exact", "n": 120, "budget": 3000}).json()["compare"]["chosen"]
+    assert c["mode"] == "exact" and c["of_optimal"] == 1
+    big = prof.post(E1, json={"mode": "auto", "n": 2000, "budget": 32000}).json()
+    assert big["compare"]["chosen"]["mode"] == "greedy"
+    assert prof.post(E1, json={"stage": "BUILD", "advance_to": "STANDUP", "n": 20}).status_code == 200
+    bad = prof.post(E1, json={"stage": "PLANNING", "advance_to": "REVIEW", "n": 20})
+    assert bad.status_code == 409 and bad.json()["code"] == "ILLEGAL_TRANSITION"
+    r = prof.post(E2, json={"n": 30, "seed": 1, "B": 1000}).json()
+    assert r["summary"]["ci95"] and r["summary"]["mean_individual_gain"] is not None and 0 <= r["process"]["saturating"] <= 100

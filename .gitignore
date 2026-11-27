@@ -18,3 +18,8 @@ content/generated/
 # demo account with a fixed password and authenticator key, and raw security-scan output: keep local
 tools/make_demo_instructor.*
 docs/owasp-zap-*
+
+# not code: documents, reports, presentations, simulation models. Local only.
+algocom/
+anylogic simulation/
+docs/
